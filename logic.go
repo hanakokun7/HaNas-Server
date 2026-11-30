@@ -945,13 +945,23 @@ func sagasu(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Unauthorized", http.StatusUnauthorized)
 		return
 	}
-	keyword := r.URL.Query().Get("keyword")
+	var req struct {
+		Keyword       string `json:"keyword"`
+		CurrentNodeID uint   `json:"current_node_id"`
+	}
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(&req); err != nil {
+		http.Error(w, "invalid json: "+err.Error(), http.StatusBadRequest)
+		return
+	}
 	search_root := struct {
 		IsDir bool   `json:"is_dir"`
 		Path  string `json:"path"`
+		OyaID uint   `json:"oya_id"`
 		Ko    []Node `json:"ko"`
-	}{IsDir: true, Path: "/"}
-	search_root.Ko = search(keyword, userID)
+	}{IsDir: true, Path: "Search Results"}
+	search_root.OyaID = req.CurrentNodeID
+	search_root.Ko = search(req.Keyword, userID)
 	data, _ := json.Marshal(search_root)
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(data)

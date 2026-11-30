@@ -52,6 +52,7 @@ func main() {
 	http.HandleFunc("/share/delete", authMiddleware(DeleteShare))
 	http.HandleFunc("/s/", GetSharedFile)
 	http.HandleFunc("/delete-account", authMiddleware(DeleteAccount))
+	http.HandleFunc("/search", authMiddleware(sagasu))
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(indexHtmlContent))

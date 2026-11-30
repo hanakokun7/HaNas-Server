@@ -2,7 +2,7 @@
 
 [한국어](README.ko.md) | [日本語](README.ja.md)
 
-HaNas is a self-hosted personal file storage application built with Go and SQLite. It provides account management, file and folder operations, trash, sharing links, and media previews in a web browser.
+HaNas is a self-hosted personal file storage application built with Go, with SQLite and MySQL support. It provides account management, file and folder operations, trash, sharing links, and media previews in a web browser.
 
 ## Features
 
@@ -13,6 +13,7 @@ HaNas is a self-hosted personal file storage application built with Go and SQLit
 - Copy, move, rename, and delete operations
 - Trash with permanent deletion after 30 days
 - Shared file link creation and removal
+- Search for files and folders by name
 - Image and video thumbnail generation
 - Image, video, audio, and document previews
 - Account and associated data deletion
@@ -21,7 +22,7 @@ HaNas is a self-hosted personal file storage application built with Go and SQLit
 
 - Go `1.25.1`
 - `net/http`
-- GORM and glebarez SQLite
+- GORM with SQLite or MySQL
 - JWT
 - bcrypt
 - React-based static frontend
@@ -49,63 +50,70 @@ The command above is a macOS example. Go and ffmpeg can be installed with your o
 Build from the project root:
 
 ```bash
-cd /Users/user/Desktop/server
 go mod download
 go build -o hanas .
 ```
 
-Place `config.js` next to the executable and start the server:
+Place `config.json` next to the executable and start the server:
 
 ```bash
 ./hanas
 ```
 
-The default frontend configuration is:
+Example `config.json`:
 
-```javascript
-window.APP_CONFIG = {
-  BACKEND_URL: 'http://127.0.0.1:80'
+```json
+{
+  "BACKEND_URL": "http://127.0.0.1:80",
+  "db_type": "sqlite",
+  "dbFile": "./database.db",
+  "db_url": "",
+  "dataDir": "./data",
+  "thumbDir": "./thumbnails",
+  "https_f": false,
+  "cert": "server.crt",
+  "key": "server.key"
 }
 ```
 
-Open `http://127.0.0.1` or the server host address in a browser.
+Set `BACKEND_URL` to the URL the browser will use to reach the server. Open that URL in a browser.
 
-If port 80 is not available to the current user, run the server with temporary elevated permissions:
+The server listens on port `80` for HTTP. When `https_f` is `true`, it serves HTTPS on port `443` using the certificate and key paths in `cert` and `key`, and redirects HTTP requests from port `80` to HTTPS. Ports are fixed. On macOS or Linux, listening on these ports may require administrator privileges.
 
 ```bash
 sudo ./hanas
 ```
 
-For production, place it behind a TLS reverse proxy and set `BACKEND_URL` in `config.js` to the public URL.
-
 ## Configuration
 
-`config.js` is read from the directory containing the executable. When deploying the binary elsewhere, copy `config.js` next to the executable.
+`config.json` is read from the directory containing the executable. Copy it next to the executable when deploying the binary elsewhere.
 
 Example:
 
 ```text
 /opt/hanas/
 ├── hanas
-├── config.js
+├── config.json
+├── server.crt
+├── server.key
 ├── database.db
 ├── data/
 └── thumbnails/
 ```
 
-The server always listens on `:80`; no environment variable is provided for changing the port.
+Choose `db_type` as `sqlite` or `mysql`. SQLite uses `dbFile`; MySQL uses `db_url` with the connection URL. Set `dataDir` and `thumbDir` to the directories for uploaded files and generated thumbnails. Configure `https_f`, `cert`, and `key` to enable the built-in HTTPS listener.
 
 ## Data Storage
 
-The application uses the following paths relative to the current working directory:
+Storage locations are configured in `config.json` and default to paths relative to the current working directory:
 
 | Path | Purpose |
 | --- | --- |
-| `database.db` | Accounts, nodes, sharing records, and trash metadata |
-| `data/` | Original uploaded files |
-| `thumbnails/` | Generated thumbnails |
+| `dbFile` (`./database.db` for SQLite) | Accounts, nodes, sharing records, and trash metadata |
+| `dataDir` (default `./data`) | Original uploaded files |
+| `thumbDir` (default `./thumbnails`) | Generated thumbnails |
 
-Back up all three locations when backing up application data.
+With the example configuration, back up the database and both storage directories when backing up application data:
 
 ```bash
 mkdir -p backups
@@ -126,10 +134,11 @@ Stop the server before a backup or use a database-safe backup procedure; copying
 ├── object.go         # Data models
 ├── go.mod            # Go dependencies
 ├── index.html        # Web application entry point
-├── config.js         # Frontend backend address
+├── config.json       # Server, database, storage, and frontend backend settings
 ├── assets/
 │   ├── index.js      # Built frontend
 │   ├── index.css     # Frontend styles
+│   ├── config.js     # Frontend backend URL template
 │   ├── icon.ico
 │   └── apple-touch-icon.png
 ├── data/             # Uploaded file storage
@@ -174,7 +183,17 @@ Most user APIs require the `token` cookie.
 | `POST` | `/share/create` | Create a shared link |
 | `POST` | `/share/delete` | Delete a shared link |
 | `GET` | `/s/{token}` | Access a shared file |
+| `POST` | `/search` | Search file and folder names |
 | `POST` | `/delete-account` | Delete the account and data |
+
+Search accepts a JSON body containing `keyword` and `current_node_id`. It searches the authenticated user's non-trashed files and folders by name:
+
+```bash
+curl -b cookie.txt \
+  -H 'Content-Type: application/json' \
+  -d '{"keyword":"photo","current_node_id":1}' \
+  http://127.0.0.1/search
+```
 
 ## Upload Examples
 

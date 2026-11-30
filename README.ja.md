@@ -2,7 +2,7 @@
 
 [한국어](README.ko.md) | [English](README.md)
 
-HaNasはGoとSQLiteを使用するセルフホスト型の個人ファイルストレージです。ブラウザー上でアカウント管理、ファイル・フォルダー操作、ごみ箱、共有リンク、メディアプレビューを利用できます。
+HaNasはGoで開発されたセルフホスト型の個人ファイルストレージで、SQLiteとMySQLに対応しています。ブラウザー上でアカウント管理、ファイル・フォルダー操作、ごみ箱、共有リンク、メディアプレビューを利用できます。
 
 ## 主な機能
 
@@ -13,6 +13,7 @@ HaNasはGoとSQLiteを使用するセルフホスト型の個人ファイルス�
 - コピー、移動、名前変更、削除
 - ごみ箱への移動と30日後の完全削除
 - ファイル共有リンクの作成と削除
+- ファイル・フォルダー名の検索
 - 画像・動画サムネイルの生成
 - 画像、動画、音声、ドキュメントのプレビュー
 - アカウントと関連データの削除
@@ -21,7 +22,7 @@ HaNasはGoとSQLiteを使用するセルフホスト型の個人ファイルス�
 
 - Go `1.25.1`
 - `net/http`
-- GORMとglebarez SQLite
+- SQLiteまたはMySQLを使用するGORM
 - JWT
 - bcrypt
 - Reactベースの静的フロントエンド
@@ -49,63 +50,70 @@ brew install go ffmpeg
 プロジェクトルートでビルドします。
 
 ```bash
-cd /Users/user/Desktop/server
 go mod download
 go build -o hanas .
 ```
 
-実行ファイルと同じフォルダーに`config.js`を配置してサーバーを起動します。
+実行ファイルと同じフォルダーに`config.json`を配置してサーバーを起動します。
 
 ```bash
 ./hanas
 ```
 
-デフォルト設定は次のとおりです。
+`config.json`の例:
 
-```javascript
-window.APP_CONFIG = {
-  BACKEND_URL: 'http://127.0.0.1:80'
+```json
+{
+  "BACKEND_URL": "http://127.0.0.1:80",
+  "db_type": "sqlite",
+  "dbFile": "./database.db",
+  "db_url": "",
+  "dataDir": "./data",
+  "thumbDir": "./thumbnails",
+  "https_f": false,
+  "cert": "server.crt",
+  "key": "server.key"
 }
 ```
 
-ブラウザーで`http://127.0.0.1`またはサーバーのホストアドレスにアクセスします。
+`BACKEND_URL`には、ブラウザーからサーバーへ接続するURLを設定します。ブラウザーでそのURLを開いてください。
 
-ポート80を使用できない場合は、一時的に権限を付与して実行できます。
+HTTPはポート`80`で待ち受けます。`https_f`を`true`にすると、`cert`と`key`で指定した証明書と鍵を使用してポート`443`でHTTPSを提供し、ポート`80`へのリクエストをHTTPSへリダイレクトします。ポート番号は固定です。macOSまたはLinuxでは、これらのポートの使用に管理者権限が必要になる場合があります。
 
 ```bash
 sudo ./hanas
 ```
 
-本番環境ではTLSリバースプロキシの後ろに配置し、`config.js`の`BACKEND_URL`を公開URLへ変更することを推奨します。
-
 ## 実行設定
 
-`config.js`は実行ファイルがあるディレクトリから読み込まれます。バイナリを別の場所へ配置する場合は、実行ファイルと同じ場所に設定ファイルをコピーしてください。
+`config.json`は実行ファイルがあるディレクトリから読み込まれます。バイナリを別の場所へ配置する場合は、設定ファイルも実行ファイルと同じ場所にコピーしてください。
 
 例:
 
 ```text
 /opt/hanas/
 ├── hanas
-├── config.js
+├── config.json
+├── server.crt
+├── server.key
 ├── database.db
 ├── data/
 └── thumbnails/
 ```
 
-サーバーは常に`:80`で待ち受けます。環境変数でポートを変更する機能はありません。
+`db_type`には`sqlite`または`mysql`を指定できます。SQLiteは`dbFile`を使用し、MySQLは接続URLを`db_url`に指定します。アップロードファイルと生成サムネイルの保存先は、それぞれ`dataDir`と`thumbDir`で設定します。組み込みHTTPSを有効にするには`https_f`、`cert`、`key`を設定してください。
 
 ## データ保存先
 
-アプリケーションはカレントディレクトリを基準に次のパスを使用します。
+保存先は`config.json`で設定し、デフォルトのパスはカレントディレクトリを基準にします。
 
 | パス | 用途 |
 | --- | --- |
-| `database.db` | ユーザー、ノード、共有、ごみ箱のメタデータ |
-| `data/` | アップロードされた元ファイル |
-| `thumbnails/` | 生成されたサムネイル |
+| `dbFile`（SQLiteのデフォルトは`./database.db`） | ユーザー、ノード、共有、ごみ箱のメタデータ |
+| `dataDir`（デフォルトは`./data`） | アップロードされた元ファイル |
+| `thumbDir`（デフォルトは`./thumbnails`） | 生成されたサムネイル |
 
-データをバックアップする際は、次の3項目をすべて保存してください。
+例の設定を使用する場合は、データベースと2つの保存ディレクトリをすべてバックアップしてください。
 
 ```bash
 mkdir -p backups
@@ -126,10 +134,11 @@ cp -R thumbnails backups/thumbnails
 ├── object.go         # データモデル
 ├── go.mod            # Go依存関係
 ├── index.html        # Webアプリケーションのエントリーポイント
-├── config.js         # フロントエンドのバックエンドアドレス
+├── config.json       # サーバー、データベース、保存先、フロントエンド接続先の設定
 ├── assets/
 │   ├── index.js      # ビルド済みフロントエンド
 │   ├── index.css     # フロントエンドスタイル
+│   ├── config.js     # フロントエンドバックエンドURLのテンプレート
 │   ├── icon.ico
 │   └── apple-touch-icon.png
 ├── data/             # アップロードファイル保存先
@@ -174,7 +183,17 @@ JWT署名キーはデータベースに保存されるため、既存セッシ�
 | `POST` | `/share/create` | 共有リンク作成 |
 | `POST` | `/share/delete` | 共有リンク削除 |
 | `GET` | `/s/{token}` | 共有ファイルへのアクセス |
+| `POST` | `/search` | ファイル・フォルダー名の検索 |
 | `POST` | `/delete-account` | アカウントとデータの削除 |
+
+検索リクエストには`keyword`と`current_node_id`をJSONで指定します。ログイン中のユーザーの、ごみ箱にないファイルとフォルダーを名前で検索します。
+
+```bash
+curl -b cookie.txt \
+  -H 'Content-Type: application/json' \
+  -d '{"keyword":"photo","current_node_id":1}' \
+  http://127.0.0.1/search
+```
 
 ## アップロード例
 

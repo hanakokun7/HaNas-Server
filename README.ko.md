@@ -2,7 +2,7 @@
 
 [日本語](README.ja.md) | [English](README.md)
 
-HaNas는 Go와 SQLite를 사용하는 셀프 호스팅 개인 파일 저장소입니다. 웹 브라우저에서 계정 관리, 파일 및 폴더 작업, 휴지통, 공유 링크와 미디어 미리보기를 사용할 수 있습니다.
+HaNas는 Go로 구현된 셀프 호스팅 개인 파일 저장소로 SQLite와 MySQL을 지원합니다. 웹 브라우저에서 계정 관리, 파일 및 폴더 작업, 휴지통, 공유 링크와 미디어 미리보기를 사용할 수 있습니다.
 
 ## 주요 기능
 
@@ -13,6 +13,7 @@ HaNas는 Go와 SQLite를 사용하는 셀프 호스팅 개인 파일 저장소�
 - 복사, 이동, 이름 변경 및 삭제
 - 휴지통 및 30일 후 영구 삭제
 - 파일 공유 링크 생성 및 삭제
+- 파일 및 폴더 이름 검색
 - 이미지와 동영상 썸네일 생성
 - 이미지, 동영상, 오디오와 문서 미리보기
 - 계정 및 계정의 모든 파일 삭제
@@ -21,7 +22,7 @@ HaNas는 Go와 SQLite를 사용하는 셀프 호스팅 개인 파일 저장소�
 
 - Go `1.25.1`
 - `net/http`
-- GORM과 glebarez SQLite
+- SQLite 또는 MySQL을 사용하는 GORM
 - JWT
 - bcrypt
 - React 기반 정적 프런트엔드
@@ -49,63 +50,70 @@ brew install go ffmpeg
 프로젝트 루트에서 빌드합니다.
 
 ```bash
-cd /Users/user/Desktop/server
 go mod download
 go build -o hanas .
 ```
 
-실행 파일과 같은 폴더에 `config.js`를 두고 서버를 시작합니다.
+실행 파일과 같은 폴더에 `config.json`을 두고 서버를 시작합니다.
 
 ```bash
 ./hanas
 ```
 
-기본 설정은 다음과 같습니다.
+`config.json` 예시:
 
-```javascript
-window.APP_CONFIG = {
-  BACKEND_URL: 'http://127.0.0.1:80'
+```json
+{
+  "BACKEND_URL": "http://127.0.0.1:80",
+  "db_type": "sqlite",
+  "dbFile": "./database.db",
+  "db_url": "",
+  "dataDir": "./data",
+  "thumbDir": "./thumbnails",
+  "https_f": false,
+  "cert": "server.crt",
+  "key": "server.key"
 }
 ```
 
-브라우저에서 `http://127.0.0.1` 또는 서버의 호스트 주소로 접속합니다.
+`BACKEND_URL`은 브라우저에서 서버에 접속할 URL로 설정합니다. 브라우저에서 해당 URL을 엽니다.
 
-포트 80 사용 권한이 없다면 임시로 권한을 부여해 실행할 수 있습니다.
+HTTP는 포트 `80`에서 수신합니다. `https_f`가 `true`이면 `cert`와 `key`에 지정한 인증서와 키로 포트 `443`에서 HTTPS를 제공하고, 포트 `80`의 요청은 HTTPS로 리디렉션됩니다. 포트는 고정되어 있습니다. macOS 또는 Linux에서는 해당 포트를 사용하기 위해 관리자 권한이 필요할 수 있습니다.
 
 ```bash
 sudo ./hanas
 ```
 
-운영 환경에서는 TLS 리버스 프록시 뒤에 두고 `config.js`의 `BACKEND_URL`을 공개 URL로 변경하는 것을 권장합니다.
-
 ## 실행 설정
 
-`config.js`는 실행 파일이 위치한 디렉터리에서 읽습니다. 바이너리를 다른 경로로 이동하거나 배포할 때는 프로젝트 루트의 설정 파일을 실행 파일 옆에 함께 복사해야 합니다.
+`config.json`은 실행 파일이 위치한 디렉터리에서 읽습니다. 바이너리를 다른 경로로 배포할 때는 설정 파일도 실행 파일 옆에 복사합니다.
 
 예:
 
 ```text
 /opt/hanas/
 ├── hanas
-├── config.js
+├── config.json
+├── server.crt
+├── server.key
 ├── database.db
 ├── data/
 └── thumbnails/
 ```
 
-서버는 고정으로 `:80`에서 수신하며 환경 변수로 포트를 변경할 수 없습니다.
+`db_type`은 `sqlite` 또는 `mysql` 중에서 선택합니다. SQLite는 `dbFile`을 사용하고, MySQL은 연결 URL을 `db_url`에 지정합니다. 업로드 파일과 생성된 썸네일 디렉터리는 각각 `dataDir`, `thumbDir`로 설정합니다. 내장 HTTPS를 사용하려면 `https_f`, `cert`, `key`를 설정합니다.
 
 ## 데이터 저장 위치
 
-애플리케이션은 실행 위치가 아닌 현재 작업 디렉터리를 기준으로 다음 경로를 사용합니다.
+저장 위치는 `config.json`에서 설정하며, 기본 경로는 현재 작업 디렉터리를 기준으로 합니다.
 
 | 경로 | 용도 |
 | --- | --- |
-| `database.db` | 사용자, 노드, 공유 및 휴지통 메타데이터 |
-| `data/` | 업로드된 원본 파일 |
-| `thumbnails/` | 생성된 썸네일 |
+| `dbFile` (SQLite 기본값 `./database.db`) | 사용자, 노드, 공유 및 휴지통 메타데이터 |
+| `dataDir` (기본값 `./data`) | 업로드된 원본 파일 |
+| `thumbDir` (기본값 `./thumbnails`) | 생성된 썸네일 |
 
-데이터를 배포할 때는 이 세 가지 위치를 모두 백업해야 합니다.
+예시 설정을 사용하는 경우 데이터베이스와 두 저장 디렉터리를 모두 백업합니다.
 
 ```bash
 mkdir -p backups
@@ -126,10 +134,11 @@ cp -R thumbnails backups/thumbnails
 ├── object.go         # 데이터 모델
 ├── go.mod            # Go 의존성
 ├── index.html        # 웹 애플리케이션 진입점
-├── config.js         # 프런트엔드 백엔드 주소 설정
+├── config.json       # 서버, 데이터베이스, 저장소 및 프런트엔드 주소 설정
 ├── assets/
 │   ├── index.js      # 빌드된 프런트엔드
 │   ├── index.css     # 프런트엔드 스타일
+│   ├── config.js     # 프런트엔드 백엔드 URL 템플릿
 │   ├── icon.ico
 │   └── apple-touch-icon.png
 ├── data/             # 업로드 파일 저장소
@@ -174,7 +183,17 @@ JWT 서명 키는 데이터베이스에 저장되므로 재배포 시 기존 토
 | `POST` | `/share/create` | 공유 링크 생성 |
 | `POST` | `/share/delete` | 공유 링크 삭제 |
 | `GET` | `/s/{token}` | 공유 파일 접근 |
+| `POST` | `/search` | 파일 및 폴더 이름 검색 |
 | `POST` | `/delete-account` | 계정 및 데이터 삭제 |
+
+검색 요청에는 `keyword`와 `current_node_id`를 JSON으로 전달합니다. 로그인한 사용자의 휴지통에 없는 파일 및 폴더 이름을 검색합니다.
+
+```bash
+curl -b cookie.txt \
+  -H 'Content-Type: application/json' \
+  -d '{"keyword":"photo","current_node_id":1}' \
+  http://127.0.0.1/search
+```
 
 ## 업로드 요청 예시
 

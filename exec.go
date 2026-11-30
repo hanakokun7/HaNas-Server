@@ -287,9 +287,14 @@ func DeleteNodeRecursive(id uint, userID uint) error {
 	}
 	var trs Trash
 	if err := db.First(&trs, "nid = ? AND user_id = ?", id, userID).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return nil
+		}
 		return err
 	}
-	db.Delete(&trs)
+	if err := db.Delete(&trs).Error; err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -425,6 +430,6 @@ func return_path(n Node, userID uint) string {
 
 func search(keyword string, userID uint) []Node {
 	var tmp []Node
-	db.Where("name LIKE ? AND user_id = ?", "%"+keyword+"%", userID).Find(&tmp)
+	db.Where("name LIKE ? AND user_id = ? AND del_f = ?", "%"+keyword+"%", userID, false).Find(&tmp)
 	return tmp
 }

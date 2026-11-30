@@ -422,3 +422,9 @@ func return_path(n Node, userID uint) string {
 	}
 	return "/" + strings.Join(parts, "/")
 }
+
+func search(keyword string, userID uint) []Node {
+	var tmp []Node
+	db.Where("name LIKE ? AND user_id = ?", "%"+keyword+"%", userID).Find(&tmp)
+	return tmp
+}

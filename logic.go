@@ -378,6 +378,10 @@ func CpFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "source not found", http.StatusNotFound)
 		return
 	}
+	if src.ID == req.DstID || isAncestor(src.ID, req.DstID, userID) {
+		http.Error(w, "cannot move into self or descendant", http.StatusBadRequest)
+		return
+	}
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if existing, ok := findChildByName(req.DstID, src.Name, userID); ok {
 			if !req.Overwrite {
@@ -931,4 +935,24 @@ func restore_trash(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t.restore()
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte(`{"success":true}`))
+}
+
+func sagasu(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserIDFromRequest(r)
+	if err != nil {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	keyword := r.URL.Query().Get("keyword")
+	search_root := struct {
+		IsDir bool   `json:"is_dir"`
+		Path  string `json:"path"`
+		Ko    []Node `json:"ko"`
+	}{IsDir: true, Path: "/"}
+	search_root.Ko = search(keyword, userID)
+	data, _ := json.Marshal(search_root)
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(data)
 }

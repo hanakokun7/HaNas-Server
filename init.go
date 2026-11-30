@@ -10,6 +10,7 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 )
 
@@ -45,6 +46,11 @@ func Init() string {
 	switch acfg.Db_type {
 	case "mysql":
 		db, err = gorm.Open(mysql.Open(acfg.Db_url), &gorm.Config{})
+		if err != nil {
+			panic(err)
+		}
+	case "postgres":
+		db, err = gorm.Open(postgres.Open(acfg.Db_url), &gorm.Config{})
 		if err != nil {
 			panic(err)
 		}

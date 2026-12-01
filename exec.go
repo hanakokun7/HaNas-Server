@@ -67,7 +67,7 @@ func generateToken(userID uint, username string) (string, error) {
 
 func return_root(userID uint) Node {
 	var root Node
-	db.Preload("Ko").First(&root, "oya_id IS NULL AND user_id = ?", userID)
+	db.Preload("Ko", "del_f = ?", false).First(&root, "oya_id IS NULL AND user_id = ?", userID)
 	return root
 }
 

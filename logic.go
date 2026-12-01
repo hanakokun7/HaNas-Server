@@ -962,6 +962,28 @@ func sagasu(w http.ResponseWriter, r *http.Request) {
 	}{IsDir: true, Path: "Search Results"}
 	search_root.OyaID = req.CurrentNodeID
 	search_root.Ko = search(req.Keyword, userID)
+	if len(search_root.Ko) > 1 {
+		sort.Slice(search_root.Ko, func(i, j int) bool {
+			if search_root.Ko[i].IsDir != search_root.Ko[j].IsDir {
+				return search_root.Ko[i].IsDir
+			}
+			return search_root.Ko[i].Name < search_root.Ko[j].Name
+		})
+	}
+	for i := range search_root.Ko {
+		if search_root.Ko[i].Fid != nil {
+			p := fmt.Sprintf("%s/%d", acfg.DataDir, *search_root.Ko[i].Fid)
+			if st, err := os.Stat(p); err == nil {
+				search_root.Ko[i].Size = st.Size()
+			}
+		} else if search_root.Ko[i].IsDir {
+			search_root.Ko[i].Size = calculateDirSize(search_root.Ko[i].ID, userID)
+		}
+		var childShare Share
+		if err := db.First(&childShare, "node_id = ? AND user_id = ?", search_root.Ko[i].ID, userID).Error; err == nil {
+			search_root.Ko[i].ShareToken = childShare.Token
+		}
+	}
 	data, _ := json.Marshal(search_root)
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(data)

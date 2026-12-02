@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/jpeg"
@@ -353,8 +354,8 @@ func UpFile(w http.ResponseWriter, r *http.Request) {
 	}
 	nodeID, err := UploadNode(filename, dataReader, isDir, oyaPtr, userID)
 	if err != nil {
-		if err.Error() == "folder_exists" {
-			http.Error(w, "folder_exists", http.StatusConflict)
+		if err.Error() == "folder_exists" || err.Error() == "file_exists" {
+			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
 		http.Error(w, "upload_error: "+err.Error(), http.StatusInternalServerError)
@@ -396,15 +397,19 @@ func CpFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = db.Transaction(func(tx *gorm.DB) error {
-		if existing, ok := findChildByName(req.DstID, src.Name, userID); ok {
+		existing, ok, err := findChildByName(tx, req.DstID, src.Name, userID)
+		if err != nil {
+			return fmt.Errorf("failed to check destination: %w", err)
+		}
+		if ok {
 			if !req.Overwrite {
 				return fmt.Errorf("conflict: destination already contains an entry with same name")
 			}
-			if err := DeleteNodeRecursive(existing.ID, userID); err != nil {
+			if err := DeleteNodeRecursive(tx, existing.ID, userID); err != nil {
 				return fmt.Errorf("failed to remove existing target: %w", err)
 			}
 		}
-		_, err := CopyNode(src, req.DstID, userID)
+		_, err = CopyNode(tx, src, req.DstID, userID)
 		if err != nil {
 			return fmt.Errorf("copy failed: %w", err)
 		}
@@ -452,15 +457,19 @@ func MvFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = db.Transaction(func(tx *gorm.DB) error {
-		if existing, ok := findChildByName(req.DstID, src.Name, userID); ok {
+		existing, ok, err := findChildByName(tx, req.DstID, src.Name, userID)
+		if err != nil {
+			return fmt.Errorf("failed to check destination: %w", err)
+		}
+		if ok {
 			if !req.Overwrite {
 				return fmt.Errorf("conflict: destination already contains an entry with same name")
 			}
-			if err := DeleteNodeRecursive(existing.ID, userID); err != nil {
+			if err := DeleteNodeRecursive(tx, existing.ID, userID); err != nil {
 				return fmt.Errorf("failed to remove existing target: %w", err)
 			}
 		}
-		if err := MoveNode(src, req.DstID); err != nil {
+		if err := MoveNode(tx, src, req.DstID); err != nil {
 			return fmt.Errorf("move failed: %w", err)
 		}
 		return nil
@@ -499,23 +508,27 @@ func RnFile(w http.ResponseWriter, r *http.Request) {
 	var src Node
 	err = db.Transaction(func(tx *gorm.DB) error {
 		if err := tx.First(&src, "id = ? AND user_id = ?", req.SrcID, userID).Error; err != nil {
-			http.Error(w, "source not found", http.StatusNotFound)
-			return nil
+			return fmt.Errorf("source not found: %w", err)
 		}
-		if _, ok := findChildByName(*src.OyaID, req.NewName, userID); ok {
+		_, ok, err := findChildByName(tx, *src.OyaID, req.NewName, userID)
+		if err != nil {
+			return fmt.Errorf("failed to check destination: %w", err)
+		}
+		if ok {
 			return fmt.Errorf("conflict: destination already contains an entry with same name")
 		}
-		if err := RenameNode(src, req.NewName); err != nil {
-			http.Error(w, "rename failed: "+err.Error(), http.StatusInternalServerError)
-			return nil
+		if err := RenameNode(tx, src, req.NewName); err != nil {
+			return fmt.Errorf("rename failed: %w", err)
 		}
 		return nil
 	})
 	if err != nil {
 		if strings.Contains(err.Error(), "conflict:") {
 			http.Error(w, err.Error(), http.StatusConflict)
+		} else if errors.Is(err, gorm.ErrRecordNotFound) {
+			http.Error(w, "source not found", http.StatusNotFound)
 		} else {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			http.Error(w, "rename failed: "+err.Error(), http.StatusInternalServerError)
 		}
 		return
 	}
@@ -546,7 +559,7 @@ func DlFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "source not found", http.StatusNotFound)
 		return
 	}
-	if err := DeleteNodeRecursive(src.ID, userID); err != nil {
+	if err := DeleteNodeRecursive(db, src.ID, userID); err != nil {
 		http.Error(w, "delete failed: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -594,8 +607,12 @@ func Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var existing User
-	if err := db.First(&existing, "username = ?", req.Username).Error; err == nil {
+	err := db.First(&existing, "username = ?", req.Username).Error
+	if err == nil {
 		http.Error(w, "username already exists", http.StatusConflict)
+		return
+	} else if err != gorm.ErrRecordNotFound {
+		http.Error(w, "failed to check username: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	hashedPassword, err := hashPassword(req.Password)
@@ -607,18 +624,20 @@ func Register(w http.ResponseWriter, r *http.Request) {
 		Username: req.Username,
 		Password: hashedPassword,
 	}
-	if err := db.Create(&user).Error; err != nil {
-		http.Error(w, "failed to create user", http.StatusInternalServerError)
-		return
-	}
 	root := Node{
-		UserID: user.ID,
 		Name:   "/",
 		IsDir:  true,
 		OyaID:  nil,
 	}
-	if err := db.Create(&root).Error; err != nil {
-		fmt.Println("warning: failed to create root node for user:", err)
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&user).Error; err != nil {
+			return err
+		}
+		root.UserID = user.ID
+		return tx.Create(&root).Error
+	}); err != nil {
+		http.Error(w, "failed to create user: "+err.Error(), http.StatusInternalServerError)
+		return
 	}
 	token, err := generateToken(user.ID, user.Username)
 	if err != nil {
@@ -733,23 +752,23 @@ func CreateShare(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "node not found", http.StatusNotFound)
 		return
 	}
-	var existingShare Share
-	if err := db.First(&existingShare, "node_id = ? AND user_id = ?", req.NodeID, userID).Error; err == nil {
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(map[string]interface{}{
-			"success": true,
-			"token":   existingShare.Token,
-		})
-		return
-	}
-	token := generateShareToken()
-	share := Share{
-		Token:  token,
-		NodeID: req.NodeID,
-		UserID: userID,
-	}
-	if err := db.Create(&share).Error; err != nil {
-		http.Error(w, "failed to create share", http.StatusInternalServerError)
+	var token string
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		var existingShare Share
+		if err := tx.First(&existingShare, "node_id = ? AND user_id = ?", req.NodeID, userID).Error; err == nil {
+			token = existingShare.Token
+			return nil
+		} else if err != gorm.ErrRecordNotFound {
+			return err
+		}
+		token = generateShareToken()
+		return tx.Create(&Share{
+			Token:  token,
+			NodeID: req.NodeID,
+			UserID: userID,
+		}).Error
+	}); err != nil {
+		http.Error(w, "failed to create share: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -855,7 +874,10 @@ func DeleteAccount(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var nodes []Node
-	db.Where("user_id = ?", userID).Find(&nodes)
+	if err := db.Where("user_id = ?", userID).Find(&nodes).Error; err != nil {
+		http.Error(w, "Failed to load account files", http.StatusInternalServerError)
+		return
+	}
 	for _, n := range nodes {
 		if n.Fid != nil {
 			p := fmt.Sprintf("%s/%d", acfg.DataDir, *n.Fid)
@@ -864,10 +886,16 @@ func DeleteAccount(w http.ResponseWriter, r *http.Request) {
 			_ = os.Remove(thumbPath)
 		}
 	}
-	db.Where("user_id = ?", userID).Delete(&Node{})
-	db.Where("user_id = ?", userID).Delete(&Share{})
-	result := db.Delete(&User{}, userID)
-	if result.Error != nil {
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("user_id = ?", userID).Delete(&Node{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ?", userID).Delete(&Share{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&User{}, userID).Error
+	})
+	if err != nil {
 		http.Error(w, "Failed to delete account", http.StatusInternalServerError)
 		return
 	}
@@ -961,7 +989,10 @@ func restore_trash(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "trash item not found", http.StatusNotFound)
 		return
 	}
-	t.restore()
+	if err := t.restore(); err != nil {
+		http.Error(w, "restore failed: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Write([]byte(`{"success":true}`))
 }

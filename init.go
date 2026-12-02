@@ -53,6 +53,11 @@ func Init() string {
 		if err != nil {
 			panic(err)
 		}
+		sqlDB, err := db.DB()
+		if err != nil {
+			panic(err)
+		}
+		sqlDB.SetMaxOpenConns(1)
 	}
 	db.AutoMigrate(&Config{}, &User{}, &Node{}, &Share{}, &Trash{})
 	if err := initJWTSecret(); err != nil {

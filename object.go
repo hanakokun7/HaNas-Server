@@ -88,12 +88,16 @@ type Trash struct {
 	DeletedAt time.Time `gorm:"autoUpdateTime" json:"deleted_at"`
 }
 
-func (t Trash) restore() {
-	var tmp Node
-	db.First(&tmp, "id = ?", t.Nid)
-	tmp.Del_f = false
-	r := db.Save(&tmp)
-	if r.Error == nil {
-		db.Delete(&t)
-	}
+func (t Trash) restore() error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		var tmp Node
+		if err := tx.First(&tmp, "id = ?", t.Nid).Error; err != nil {
+			return err
+		}
+		tmp.Del_f = false
+		if err := tx.Save(&tmp).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&t).Error
+	})
 }

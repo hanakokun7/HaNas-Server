@@ -31,7 +31,11 @@ func checkPasswordHash(password, hash string) bool {
 
 func initJWTSecret() error {
 	var config Config
-	if err := db.First(&config, "`key` = ?", "jwt_secret").Error; err != nil {
+	err := db.First(&config, "`key` = ?", "jwt_secret").Error
+	if err != nil {
+		if err != gorm.ErrRecordNotFound {
+			return fmt.Errorf("failed to load jwt secret: %w", err)
+		}
 		b := make([]byte, 32)
 		for i := range b {
 			b[i] = byte(mrand.Intn(256))
@@ -105,26 +109,14 @@ func UploadNode(filename string, reader io.Reader, isDir bool, oyaID *uint, user
 	var nodeID uint
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var existing Node
-		if err := tx.First(&existing, "name = ? AND oya_id = ? AND user_id = ?", filename, oyaID, userID).Error; err == nil {
+		err := tx.First(&existing, "name = ? AND oya_id = ? AND user_id = ?", filename, oyaID, userID).Error
+		if err == nil {
 			if isDir {
 				if existing.IsDir {
 					nodeID = existing.ID
 					return nil
 				}
-				if err := DeleteNodeRecursive(existing.ID, userID); err != nil {
-					return err
-				}
-				newNode := Node{
-					UserID: userID,
-					Name:   filename,
-					IsDir:  true,
-					OyaID:  oyaID,
-				}
-				if res := tx.Create(&newNode); res.Error != nil {
-					return res.Error
-				}
-				nodeID = newNode.ID
-				return nil
+				return fmt.Errorf("file_exists")
 			}
 			if existing.IsDir {
 				return fmt.Errorf("folder_exists")
@@ -138,6 +130,9 @@ func UploadNode(filename string, reader io.Reader, isDir bool, oyaID *uint, user
 			}
 			nodeID = existing.ID
 			return nil
+		}
+		if err != gorm.ErrRecordNotFound {
+			return err
 		}
 		if isDir {
 			newNode := Node{
@@ -204,7 +199,7 @@ func UpdateNode(fid *uint, reader io.Reader) bool {
 	return true
 }
 
-func CopyNode(src Node, newOyaID uint, userID uint) (uint, error) {
+func CopyNode(tx *gorm.DB, src Node, newOyaID uint, userID uint) (uint, error) {
 	if src.IsDir {
 		newNode := Node{
 			UserID: userID,
@@ -212,15 +207,17 @@ func CopyNode(src Node, newOyaID uint, userID uint) (uint, error) {
 			IsDir:  true,
 			OyaID:  &newOyaID,
 		}
-		if res := db.Create(&newNode); res.Error != nil {
+		if res := tx.Create(&newNode); res.Error != nil {
 			return 0, res.Error
 		}
 		var children []Node
-		db.Where("oya_id = ? AND user_id = ?", src.ID, userID).Find(&children)
+		if err := tx.Where("oya_id = ? AND user_id = ?", src.ID, userID).Find(&children).Error; err != nil {
+			return 0, err
+		}
 		for _, c := range children {
-			_, err := CopyNode(c, newNode.ID, userID)
+			_, err := CopyNode(tx, c, newNode.ID, userID)
 			if err != nil {
-				fmt.Println("warning: copy child failed:", err)
+				return 0, err
 			}
 		}
 		return newNode.ID, nil
@@ -236,19 +233,22 @@ func CopyNode(src Node, newOyaID uint, userID uint) (uint, error) {
 		IsDir:  false,
 		OyaID:  &newOyaID,
 	}
-	result := db.Create(&newNode)
+	result := tx.Create(&newNode)
 	if result.Error != nil {
 		return 0, result.Error
 	}
 	return newNode.ID, nil
 }
 
-func findChildByName(oyaID uint, name string, userID uint) (Node, bool) {
+func findChildByName(tx *gorm.DB, oyaID uint, name string, userID uint) (Node, bool, error) {
 	var n Node
-	if err := db.First(&n, "oya_id = ? AND name = ? AND user_id = ?", oyaID, name, userID).Error; err != nil {
-		return Node{}, false
+	if err := tx.First(&n, "oya_id = ? AND name = ? AND user_id = ?", oyaID, name, userID).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return Node{}, false, nil
+		}
+		return Node{}, false, err
 	}
-	return n, true
+	return n, true, nil
 }
 
 func isAncestor(ancestorID uint, nodeID uint, userID uint) bool {
@@ -267,13 +267,15 @@ func isAncestor(ancestorID uint, nodeID uint, userID uint) bool {
 	return false
 }
 
-func DeleteNodeRecursive(id uint, userID uint) error {
+func DeleteNodeRecursive(tx *gorm.DB, id uint, userID uint) error {
 	var n Node
-	if err := db.Preload("Ko").First(&n, "id = ? AND user_id = ?", id, userID).Error; err != nil {
+	if err := tx.Preload("Ko").First(&n, "id = ? AND user_id = ?", id, userID).Error; err != nil {
 		return err
 	}
 	for _, c := range n.Ko {
-		_ = DeleteNodeRecursive(c.ID, userID)
+		if err := DeleteNodeRecursive(tx, c.ID, userID); err != nil {
+			return err
+		}
 	}
 	if n.Fid != nil {
 		p := fmt.Sprintf("%s/%d", acfg.DataDir, *n.Fid)
@@ -281,32 +283,32 @@ func DeleteNodeRecursive(id uint, userID uint) error {
 		thumbPath := fmt.Sprintf("%s/%d.jpg", acfg.ThumbDir, *n.Fid)
 		_ = os.Remove(thumbPath)
 	}
-	result := db.Delete(&n)
+	result := tx.Delete(&n)
 	if result.Error != nil {
 		return result.Error
 	}
 	var trs Trash
-	if err := db.First(&trs, "nid = ? AND user_id = ?", id, userID).Error; err != nil {
+	if err := tx.First(&trs, "nid = ? AND user_id = ?", id, userID).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return nil
 		}
 		return err
 	}
-	if err := db.Delete(&trs).Error; err != nil {
+	if err := tx.Delete(&trs).Error; err != nil {
 		return err
 	}
 	return nil
 }
 
-func MoveNode(src Node, newOyaID uint) error {
+func MoveNode(tx *gorm.DB, src Node, newOyaID uint) error {
 	src.OyaID = &newOyaID
-	result := db.Save(&src)
+	result := tx.Save(&src)
 	return result.Error
 }
 
-func RenameNode(src Node, newName string) error {
+func RenameNode(tx *gorm.DB, src Node, newName string) error {
 	src.Name = newName
-	result := db.Save(&src)
+	result := tx.Save(&src)
 	return result.Error
 }
 
@@ -372,25 +374,30 @@ func generateShareToken() string {
 }
 
 func tDelete(id uint, userID uint) error {
-	var n Node
-	if err := db.Preload("Ko").First(&n, "id = ? AND user_id = ?", id, userID).Error; err != nil {
-		return err
-	}
-	var s Share
-	if err := db.First(&s, "node_id = ?", n.ID).Error; err == nil {
-		db.Delete(&s)
-	}
-	n.Del_f = true
-	result := db.Save(&n)
-	var t Trash
-	t.Nid = n.ID
-	t.UserID = userID
-	t.DeletedAt = time.Now()
-	db.Save(&t)
-	if result.Error != nil {
-		return result.Error
-	}
-	return nil
+	return db.Transaction(func(tx *gorm.DB) error {
+		var n Node
+		if err := tx.Preload("Ko").First(&n, "id = ? AND user_id = ?", id, userID).Error; err != nil {
+			return err
+		}
+		var s Share
+		if err := tx.First(&s, "node_id = ?", n.ID).Error; err == nil {
+			if err := tx.Delete(&s).Error; err != nil {
+				return err
+			}
+		} else if err != gorm.ErrRecordNotFound {
+			return err
+		}
+		n.Del_f = true
+		if err := tx.Save(&n).Error; err != nil {
+			return err
+		}
+		t := Trash{
+			Nid:       n.ID,
+			UserID:    userID,
+			DeletedAt: time.Now(),
+		}
+		return tx.Save(&t).Error
+	})
 }
 
 func gomikago_akeru() {
@@ -402,7 +409,9 @@ func gomikago_akeru() {
 		ct := time.Now()
 		for i := 0; i < l; i++ {
 			if (ct.Sub(tmp[i].DeletedAt)) > 30*24*time.Hour {
-				DeleteNodeRecursive(tmp[i].Nid, tmp[i].UserID)
+				if err := DeleteNodeRecursive(db, tmp[i].Nid, tmp[i].UserID); err != nil {
+					fmt.Println("warning: failed to delete expired trash item:", err)
+				}
 			}
 		}
 	}

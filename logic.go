@@ -348,7 +348,7 @@ func UpFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if count > 0 {
-		http.Error(w, "conflict: destination already contains an entry with same name", http.StatusConflict)
+		http.Error(w, "folder_exists", http.StatusConflict)
 		return
 	}
 	nodeID, err := UploadNode(filename, dataReader, isDir, oyaPtr, userID)
@@ -497,12 +497,26 @@ func RnFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var src Node
-	if err := db.First(&src, "id = ? AND user_id = ?", req.SrcID, userID).Error; err != nil {
-		http.Error(w, "source not found", http.StatusNotFound)
-		return
-	}
-	if err := RenameNode(src, req.NewName); err != nil {
-		http.Error(w, "rename failed: "+err.Error(), http.StatusInternalServerError)
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.First(&src, "id = ? AND user_id = ?", req.SrcID, userID).Error; err != nil {
+			http.Error(w, "source not found", http.StatusNotFound)
+			return nil
+		}
+		if _, ok := findChildByName(*src.OyaID, req.NewName, userID); ok {
+			return fmt.Errorf("conflict: destination already contains an entry with same name")
+		}
+		if err := RenameNode(src, req.NewName); err != nil {
+			http.Error(w, "rename failed: "+err.Error(), http.StatusInternalServerError)
+			return nil
+		}
+		return nil
+	})
+	if err != nil {
+		if strings.Contains(err.Error(), "conflict:") {
+			http.Error(w, err.Error(), http.StatusConflict)
+		} else {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+		}
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

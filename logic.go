@@ -338,6 +338,19 @@ func UpFile(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	var count int64
+	err = db.Table("nodes").
+		Joins("INNER JOIN trashes ON trashes.nid = nodes.id").
+		Where("nodes.name = ? AND nodes.oya_id = ? AND nodes.user_id = ?", filename, *oyaPtr, userID).
+		Count(&count).Error
+	if err != nil {
+		http.Error(w, "db error: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	if count > 0 {
+		http.Error(w, "conflict: destination already contains an entry with same name", http.StatusConflict)
+		return
+	}
 	nodeID, err := UploadNode(filename, dataReader, isDir, oyaPtr, userID)
 	if err != nil {
 		if err.Error() == "folder_exists" {

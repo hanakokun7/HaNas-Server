@@ -65,7 +65,7 @@ type Node struct {
 	Size       int64     `gorm:"-" json:"size,omitempty"`
 	Path       string    `gorm:"-" json:"path,omitempty"`
 	ShareToken string    `gorm:"-" json:"share_token,omitempty"`
-	Del_f      bool      `gorm:"not null;default:false" json:"-"`
+	Del_f      bool      `gorm:"not null;default:false" json:"del_f"`
 }
 
 func (n Node) to_json() []byte {

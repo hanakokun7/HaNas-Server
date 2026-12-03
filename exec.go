@@ -113,8 +113,7 @@ func UploadNode(filename string, reader io.Reader, isDir bool, oyaID *uint, user
 		if err == nil {
 			if isDir {
 				if existing.IsDir {
-					nodeID = existing.ID
-					return nil
+					return fmt.Errorf("folder_exists")
 				}
 				return fmt.Errorf("file_exists")
 			}
@@ -409,9 +408,7 @@ func gomikago_akeru() {
 		ct := time.Now()
 		for i := 0; i < l; i++ {
 			if (ct.Sub(tmp[i].DeletedAt)) > 30*24*time.Hour {
-				if err := DeleteNodeRecursive(db, tmp[i].Nid, tmp[i].UserID); err != nil {
-					fmt.Println("warning: failed to delete expired trash item:", err)
-				}
+				DeleteNodeRecursive(db, tmp[i].Nid, tmp[i].UserID)
 			}
 		}
 	}

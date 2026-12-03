@@ -112,18 +112,27 @@ func UploadNode(filename string, reader io.Reader, isDir bool, oyaID *uint, user
 		err := tx.First(&existing, "name = ? AND oya_id = ? AND user_id = ?", filename, oyaID, userID).Error
 		if err == nil {
 			if isDir {
-				if existing.IsDir {
-					return fmt.Errorf("folder_exists")
-				}
-				return fmt.Errorf("file_exists")
+				return fmt.Errorf("item_exists")
 			}
 			if existing.IsDir {
-				return fmt.Errorf("folder_exists")
+				return fmt.Errorf("item_exists")
 			}
 			if !UpdateNode(existing.Fid, reader) {
 				return fmt.Errorf("failed to update existing node")
 			}
 			existing.UpdatedAt = time.Now()
+			if existing.Del_f {
+				var trs Trash
+				err := tx.Select("nid").First(&trs, "nid = ? AND user_id = ?", existing.ID, userID).Error
+				if err == nil {
+					existing.Del_f = false
+					if err := tx.Delete(&trs).Error; err != nil {
+						return fmt.Errorf("failed to remove trash record: %w", err)
+					}
+				} else if err != gorm.ErrRecordNotFound {
+					return err
+				}
+			}
 			if err := tx.Save(&existing).Error; err != nil {
 				return fmt.Errorf("failed to update timestamp: %w", err)
 			}

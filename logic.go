@@ -389,7 +389,7 @@ func CpFile(w http.ResponseWriter, r *http.Request) {
 			return fmt.Errorf("failed to check destination: %w", err)
 		}
 		if ok {
-			if !req.Overwrite {
+			if !req.Overwrite || (!src.IsDir && existing.IsDir) {
 				return fmt.Errorf("conflict: destination already contains an entry with same name")
 			}
 			if err := DeleteNodeRecursive(tx, existing.ID, userID); err != nil {
@@ -449,14 +449,14 @@ func MvFile(w http.ResponseWriter, r *http.Request) {
 			return fmt.Errorf("failed to check destination: %w", err)
 		}
 		if ok {
-			if !req.Overwrite {
+			if !req.Overwrite || (!src.IsDir && existing.IsDir) {
 				return fmt.Errorf("conflict: destination already contains an entry with same name")
 			}
 			if err := DeleteNodeRecursive(tx, existing.ID, userID); err != nil {
 				return fmt.Errorf("failed to remove existing target: %w", err)
 			}
 		}
-		if err := MoveNode(tx, src, req.DstID, userID); err != nil {
+		if err := MoveNode(tx, src, req.DstID); err != nil {
 			return fmt.Errorf("move failed: %w", err)
 		}
 		return nil

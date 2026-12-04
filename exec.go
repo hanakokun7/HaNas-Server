@@ -208,22 +208,6 @@ func UpdateNode(fid *uint, reader io.Reader) bool {
 }
 
 func CopyNode(tx *gorm.DB, src Node, newOyaID uint, userID uint) (uint, error) {
-	var existing Node
-	err := tx.First(&existing, "name = ? AND oya_id = ? AND user_id = ?", src.Name, newOyaID, userID).Error
-	if err == nil {
-		if existing.Del_f {
-			var trs Trash
-			err := tx.Select("nid").First(&trs, "nid = ? AND user_id = ?", existing.ID, userID).Error
-			if err == nil {
-				existing.Del_f = false
-				if err := tx.Delete(&trs).Error; err != nil {
-					return 0, fmt.Errorf("failed to remove trash record: %w", err)
-				}
-			} else if err != gorm.ErrRecordNotFound {
-				return 0, err
-			}
-		}
-	}
 	if src.IsDir {
 		newNode := Node{
 			UserID: userID,
@@ -324,23 +308,7 @@ func DeleteNodeRecursive(tx *gorm.DB, id uint, userID uint) error {
 	return nil
 }
 
-func MoveNode(tx *gorm.DB, src Node, newOyaID uint, userID uint) error {
-	var existing Node
-	err := tx.First(&existing, "name = ? AND oya_id = ? AND user_id = ?", src.Name, newOyaID, userID).Error
-	if err == nil {
-		if existing.Del_f {
-			var trs Trash
-			err := tx.Select("nid").First(&trs, "nid = ? AND user_id = ?", existing.ID, userID).Error
-			if err == nil {
-				existing.Del_f = false
-				if err := tx.Delete(&trs).Error; err != nil {
-					return fmt.Errorf("failed to remove trash record: %w", err)
-				}
-			} else if err != gorm.ErrRecordNotFound {
-				return err
-			}
-		}
-	}
+func MoveNode(tx *gorm.DB, src Node, newOyaID uint) error {
 	src.OyaID = &newOyaID
 	result := tx.Save(&src)
 	return result.Error

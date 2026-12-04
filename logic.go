@@ -73,7 +73,7 @@ func GetJson(w http.ResponseWriter, r *http.Request) {
 		if err != nil || id <= 0 {
 			node = return_root(userID)
 		} else {
-			db.Preload("Ko", "del_f = ?", false).First(&node, "id = ? AND user_id = ? AND del_f = ?", id, userID, false)
+			db.Preload("Ko").First(&node, "id = ? AND user_id = ? AND del_f = ?", id, userID, false)
 		}
 	}
 	node.Path = return_path(node, userID)
@@ -456,7 +456,7 @@ func MvFile(w http.ResponseWriter, r *http.Request) {
 				return fmt.Errorf("failed to remove existing target: %w", err)
 			}
 		}
-		if err := MoveNode(tx, src, req.DstID); err != nil {
+		if err := MoveNode(tx, src, req.DstID, userID); err != nil {
 			return fmt.Errorf("move failed: %w", err)
 		}
 		return nil

@@ -114,11 +114,15 @@ func UploadNode(filename string, reader io.Reader, isDir bool, oyaID *uint, user
 			if isDir {
 				return fmt.Errorf("item_exists")
 			}
-			if existing.IsDir {
-				return fmt.Errorf("item_exists")
-			}
-			if !UpdateNode(existing.Fid, reader) {
-				return fmt.Errorf("failed to update existing node")
+			if !existing.IsDir {
+				if !UpdateNode(existing.Fid, reader) {
+					return fmt.Errorf("failed to update existing node")
+				}
+			} else {
+				if err := DeleteNodeRecursive(tx, existing.ID, userID); err != nil {
+					return fmt.Errorf("failed to remove existing target: %w", err)
+				}
+				goto newfile
 			}
 			existing.UpdatedAt = time.Now()
 			if existing.Del_f {
@@ -155,6 +159,7 @@ func UploadNode(filename string, reader io.Reader, isDir bool, oyaID *uint, user
 			nodeID = newNode.ID
 			return nil
 		}
+	newfile:
 		fid, err := UploadFile(reader)
 		if err != nil {
 			return err

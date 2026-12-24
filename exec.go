@@ -1,6 +1,7 @@
 package main
 
 import (
+	"archive/zip"
 	"bytes"
 	"encoding/base64"
 	"fmt"
@@ -452,4 +453,34 @@ func search(keyword string, userID uint) []Node {
 	var tmp []Node
 	db.Where("name LIKE ? AND user_id = ? AND del_f = ?", "%"+keyword+"%", userID, false).Find(&tmp)
 	return tmp
+}
+
+func genZip(nodes []Node) []byte {
+	var buf bytes.Buffer
+	zipWriter := zip.NewWriter(&buf)
+	for _, node := range nodes {
+		recursiveZip(zipWriter, node, false, "")
+	}
+	zipWriter.Close()
+	return buf.Bytes()
+}
+
+func recursiveZip(zipWriter *zip.Writer, node Node, existsOya bool, oyaName string) {
+	if node.IsDir {
+		if existsOya {
+			nm := oyaName + "/" + node.Name
+			recursiveZip(zipWriter, node, existsOya, nm)
+		} else {
+			recursiveZip(zipWriter, node, existsOya, node.Name)
+		}
+	} else {
+		file, _ := os.Open(fmt.Sprintf("%s/%d", acfg.DataDir, *node.Fid))
+		if existsOya {
+			zipFile, _ := zipWriter.Create(oyaName + "/" + node.Name)
+			io.Copy(zipFile, file)
+		} else {
+			zipFile, _ := zipWriter.Create(node.Name)
+			io.Copy(zipFile, file)
+		}
+	}
 }

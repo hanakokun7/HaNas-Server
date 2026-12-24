@@ -459,28 +459,41 @@ func genZip(nodes []Node) []byte {
 	var buf bytes.Buffer
 	zipWriter := zip.NewWriter(&buf)
 	for _, node := range nodes {
-		recursiveZip(zipWriter, node, false, "")
+		recursiveZip(zipWriter, node, "")
 	}
 	zipWriter.Close()
 	return buf.Bytes()
 }
 
-func recursiveZip(zipWriter *zip.Writer, node Node, existsOya bool, oyaName string) {
+func recursiveZip(zipWriter *zip.Writer, node Node, oyaName string) {
 	if node.IsDir {
-		if existsOya {
+		var children []Node
+		db.Where("oya_id = ?", node.ID).Find(&children)
+		if oyaName != "" {
+			if len(children) == 0 {
+				zipWriter.Create(oyaName + "/" + node.Name + "/")
+			}
 			nm := oyaName + "/" + node.Name
-			recursiveZip(zipWriter, node, existsOya, nm)
+			for _, child := range children {
+				recursiveZip(zipWriter, child, nm)
+			}
 		} else {
-			recursiveZip(zipWriter, node, existsOya, node.Name)
+			if len(children) == 0 {
+				zipWriter.Create(node.Name + "/")
+			}
+			for _, child := range children {
+				recursiveZip(zipWriter, child, node.Name)
+			}
 		}
 	} else {
 		file, _ := os.Open(fmt.Sprintf("%s/%d", acfg.DataDir, *node.Fid))
-		if existsOya {
+		if oyaName != "" {
 			zipFile, _ := zipWriter.Create(oyaName + "/" + node.Name)
 			io.Copy(zipFile, file)
 		} else {
 			zipFile, _ := zipWriter.Create(node.Name)
 			io.Copy(zipFile, file)
 		}
+		file.Close()
 	}
 }

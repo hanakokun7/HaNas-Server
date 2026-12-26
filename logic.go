@@ -73,42 +73,7 @@ func GetJson(w http.ResponseWriter, r *http.Request) {
 		if err != nil || id <= 0 {
 			node = return_root(userID)
 		} else {
-			db.Preload("Ko").First(&node, "id = ? AND user_id = ? AND del_f = ?", id, userID, false)
-		}
-	}
-	node.Path = return_path(node, userID)
-	if node.Fid != nil {
-		p := fmt.Sprintf("%s/%d", acfg.DataDir, *node.Fid)
-		if st, err := os.Stat(p); err == nil {
-			node.Size = st.Size()
-		}
-	} else {
-		node.Size = calculateDirSize(node.ID, userID)
-	}
-	var share Share
-	if err := db.First(&share, "node_id = ? AND user_id = ?", node.ID, userID).Error; err == nil {
-		node.ShareToken = share.Token
-	}
-	if len(node.Ko) > 1 {
-		sort.Slice(node.Ko, func(i, j int) bool {
-			if node.Ko[i].IsDir != node.Ko[j].IsDir {
-				return node.Ko[i].IsDir
-			}
-			return node.Ko[i].Name < node.Ko[j].Name
-		})
-	}
-	for i := range node.Ko {
-		if node.Ko[i].Fid != nil {
-			p := fmt.Sprintf("%s/%d", acfg.DataDir, *node.Ko[i].Fid)
-			if st, err := os.Stat(p); err == nil {
-				node.Ko[i].Size = st.Size()
-			}
-		} else if node.Ko[i].IsDir {
-			node.Ko[i].Size = calculateDirSize(node.Ko[i].ID, userID)
-		}
-		var childShare Share
-		if err := db.First(&childShare, "node_id = ? AND user_id = ?", node.Ko[i].ID, userID).Error; err == nil {
-			node.Ko[i].ShareToken = childShare.Token
+			node = getnode(uint(id), userID)
 		}
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -129,18 +94,7 @@ func GetFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "file not found", http.StatusNotFound)
 		return
 	}
-	p := fmt.Sprintf("%s/%d", acfg.DataDir, *node.Fid)
-	f, err := os.Open(p)
-	if err != nil {
-		http.Error(w, "failed to open file", http.StatusInternalServerError)
-		return
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		http.Error(w, "failed to stat file", http.StatusInternalServerError)
-		return
-	}
+	f := node.return_file()
 	ext := strings.ToLower("." + strings.TrimPrefix(strings.TrimPrefix(filepath.Ext(node.Name), "."), "."))
 	ctype := mime.TypeByExtension(ext)
 	if ctype == "" {
@@ -153,7 +107,7 @@ func GetFile(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", node.Name))
 	}
 	w.Header().Set("Content-Type", ctype)
-	http.ServeContent(w, r, node.Name, fi.ModTime(), f)
+	http.ServeContent(w, r, node.Name, node.UpdatedAt, bytes.NewReader(f))
 }
 
 func GetThumbnail(w http.ResponseWriter, r *http.Request) {
@@ -1036,4 +990,67 @@ func sagasu(w http.ResponseWriter, r *http.Request) {
 	data, _ := json.Marshal(search_root)
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(data)
+}
+
+func change_password(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserIDFromRequest(r)
+	if err != nil {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var req struct {
+		Originpass string `json:"originpass"`
+		Newpass    string `json:"newpass"`
+	}
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(&req); err != nil {
+		http.Error(w, "invalid json: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	var user User
+	if err := db.First(&user, "id = ?", userID).Error; err != nil {
+		http.Error(w, "invalid credentials", http.StatusUnauthorized)
+		return
+	}
+	if !checkPasswordHash(req.Originpass, user.Password) {
+		http.Error(w, "invalid credentials", http.StatusUnauthorized)
+		return
+	}
+	passwordHash, _ := hashPassword(req.Newpass)
+	if err := db.Model(&user).Update("password", passwordHash).Error; err != nil {
+		http.Error(w, "failed to update password", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte(`{"success":true}`))
+}
+
+func MultipleDownload(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserIDFromRequest(r)
+	if err != nil {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var req struct {
+		IDs []int `json:"ids"`
+	}
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(&req); err != nil {
+		http.Error(w, "invalid json: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	var nodes []Node
+	result := db.Where("id IN ? AND user_id = ?", req.IDs, userID).Find(&nodes)
+	if result.Error != nil {
+		http.Error(w, "Failed to fetch nodes", http.StatusInternalServerError)
+		return
+	}
+	if len(nodes) == 0 {
+		http.Error(w, "No files found", http.StatusNotFound)
+		return
+	}
+	f := genZip(nodes)
+	w.Header().Set("Content-Disposition", `attachment; filename="Download.zip"`)
+	w.Header().Set("Content-Type", "application/zip")
+	http.ServeContent(w, r, "Download.zip", time.Now(), bytes.NewReader(f))
 }

@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -73,7 +74,70 @@ func generateToken(userID uint, username string) (string, error) {
 func return_root(userID uint) Node {
 	var root Node
 	db.Preload("Ko").First(&root, "oya_id IS NULL AND user_id = ?", userID)
+	if len(root.Ko) > 1 {
+		sort.Slice(root.Ko, func(i, j int) bool {
+			if root.Ko[i].IsDir != root.Ko[j].IsDir {
+				return root.Ko[i].IsDir
+			}
+			return root.Ko[i].Name < root.Ko[j].Name
+		})
+	}
+	for i := range root.Ko {
+		if root.Ko[i].Fid != nil {
+			p := fmt.Sprintf("%s/%d", acfg.DataDir, *root.Ko[i].Fid)
+			if st, err := os.Stat(p); err == nil {
+				root.Ko[i].Size = st.Size()
+			}
+		} else if root.Ko[i].IsDir {
+			root.Ko[i].Size = calculateDirSize(root.Ko[i].ID, userID)
+		}
+		var childShare Share
+		if err := db.First(&childShare, "node_id = ? AND user_id = ?", root.Ko[i].ID, userID).Error; err == nil {
+			root.Ko[i].ShareToken = childShare.Token
+		}
+	}
 	return root
+}
+
+func getnode(id uint, userID uint) Node {
+	var node Node
+	db.Preload("Ko").First(&node, "id = ? AND user_id = ? AND del_f = ?", id, userID, false)
+	node.Path = return_path(node, userID)
+	if node.Fid != nil {
+		p := fmt.Sprintf("%s/%d", acfg.DataDir, *node.Fid)
+		if st, err := os.Stat(p); err == nil {
+			node.Size = st.Size()
+		}
+	} else {
+		node.Size = calculateDirSize(node.ID, userID)
+	}
+	var share Share
+	if err := db.First(&share, "node_id = ? AND user_id = ?", node.ID, userID).Error; err == nil {
+		node.ShareToken = share.Token
+	}
+	if len(node.Ko) > 1 {
+		sort.Slice(node.Ko, func(i, j int) bool {
+			if node.Ko[i].IsDir != node.Ko[j].IsDir {
+				return node.Ko[i].IsDir
+			}
+			return node.Ko[i].Name < node.Ko[j].Name
+		})
+	}
+	for i := range node.Ko {
+		if node.Ko[i].Fid != nil {
+			p := fmt.Sprintf("%s/%d", acfg.DataDir, *node.Ko[i].Fid)
+			if st, err := os.Stat(p); err == nil {
+				node.Ko[i].Size = st.Size()
+			}
+		} else if node.Ko[i].IsDir {
+			node.Ko[i].Size = calculateDirSize(node.Ko[i].ID, userID)
+		}
+		var childShare Share
+		if err := db.First(&childShare, "node_id = ? AND user_id = ?", node.Ko[i].ID, userID).Error; err == nil {
+			node.Ko[i].ShareToken = childShare.Token
+		}
+	}
+	return node
 }
 
 func UploadFile(reader io.Reader) (uint, error) {

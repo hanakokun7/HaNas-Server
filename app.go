@@ -51,8 +51,10 @@ func main() {
 	http.HandleFunc("/share/create", authMiddleware(CreateShare))
 	http.HandleFunc("/share/delete", authMiddleware(DeleteShare))
 	http.HandleFunc("/s/", GetSharedFile)
+	http.HandleFunc("/change-password", authMiddleware(change_password))
 	http.HandleFunc("/delete-account", authMiddleware(DeleteAccount))
 	http.HandleFunc("/search", authMiddleware(sagasu))
+	http.HandleFunc("/multipledownload", authMiddleware(MultipleDownload))
 	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = w.Write([]byte(indexHtmlContent))

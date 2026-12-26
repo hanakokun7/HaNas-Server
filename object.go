@@ -77,7 +77,7 @@ func (n Node) return_file() []byte {
 	if n.Fid == nil {
 		return nil
 	}
-	p := acfg.DataDir + "/" + fmt.Sprintf("%d", *n.Fid)
+	p := fmt.Sprintf("%s/%d", acfg.DataDir, *n.Fid)
 	data, _ := os.ReadFile(p)
 	return data
 }

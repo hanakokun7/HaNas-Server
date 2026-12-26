@@ -1,10 +1,11 @@
 {
-  "BACKEND_URL": "http://127.0.0.1:80",
+  "BACKEND_URL": "http://127.0.0.1",
   "db_type": "sqlite",
   "dbFile": "./database.db",
   "db_url": "",
   "dataDir": "./data",
   "thumbDir": "./thumbnails",
+  "port": "80",
   "https_f": false,
   "cert": "",
   "key": ""

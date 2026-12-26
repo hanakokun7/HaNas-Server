@@ -1052,5 +1052,6 @@ func MultipleDownload(w http.ResponseWriter, r *http.Request) {
 	f := genZip(nodes)
 	w.Header().Set("Content-Disposition", `attachment; filename="Download.zip"`)
 	w.Header().Set("Content-Type", "application/zip")
-	http.ServeContent(w, r, "Download.zip", time.Now(), bytes.NewReader(f))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(f)
 }

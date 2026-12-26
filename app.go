@@ -81,15 +81,15 @@ func main() {
 	})
 	if acfg.Https_f {
 		go func() {
-			http.ListenAndServe(":80", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.ListenAndServe(fmt.Sprintf(":%d", acfg.Port), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				target := "https://" + r.Host + r.URL.RequestURI()
 				http.Redirect(w, r, target, http.StatusPermanentRedirect)
 			}))
 		}()
-		fmt.Printf("%s server started at :443\n", "HaNas")
+		fmt.Printf("%s server started at :%s\n", "HaNas", acfg.Port)
 		http.ListenAndServeTLS(":443", acfg.Cert, acfg.Key, nil)
 	} else {
-		fmt.Printf("%s server started at :80\n", "HaNas")
-		http.ListenAndServe(":80", nil)
+		fmt.Printf("%s server started at :%s\n", "HaNas", acfg.Port)
+		http.ListenAndServe(fmt.Sprintf(":%s", acfg.Port), nil)
 	}
 }

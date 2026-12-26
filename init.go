@@ -20,6 +20,7 @@ type AppConfig struct {
 	Db_url      string `json:"db_url"`
 	DataDir     string `json:"dataDir"`
 	ThumbDir    string `json:"thumbDir"`
+	Port        string `json:"port"`
 	Https_f     bool   `json:"https_f"`
 	Cert        string `json:"cert"`
 	Key         string `json:"key"`
@@ -68,6 +69,7 @@ func Init() string {
 		return ""
 	}
 	var buf bytes.Buffer
+	acfg.BACKEND_URL = acfg.BACKEND_URL + ":" + acfg.Port
 	if err := tmpl.Execute(&buf, acfg); err != nil {
 		return ""
 	}

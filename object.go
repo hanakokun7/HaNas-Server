@@ -45,12 +45,9 @@ type Claims struct {
 }
 
 type Share struct {
-	ID        uint       `gorm:"primaryKey;autoIncrement" json:"id"`
-	Token     string     `gorm:"uniqueIndex;type:varchar(100);not null" json:"token"`
-	NodeID    uint       `gorm:"not null;index" json:"node_id"`
-	UserID    uint       `gorm:"not null;index" json:"user_id"`
-	CreatedAt time.Time  `gorm:"autoCreateTime" json:"created_at"`
-	ExpiresAt *time.Time `json:"expires_at,omitempty"`
+	Token  string `gorm:"uniqueIndex;type:varchar(100);not null" json:"token"`
+	NodeID uint   `gorm:"not null;index" json:"node_id"`
+	UserID uint   `gorm:"not null;index" json:"user_id"`
 }
 
 type Node struct {

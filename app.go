@@ -81,7 +81,7 @@ func main() {
 	})
 	if acfg.Https_f {
 		go func() {
-			http.ListenAndServe(fmt.Sprintf(":%d", acfg.Port), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			http.ListenAndServe(fmt.Sprintf(":%s", acfg.Port), http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				target := "https://" + r.Host + r.URL.RequestURI()
 				http.Redirect(w, r, target, http.StatusPermanentRedirect)
 			}))

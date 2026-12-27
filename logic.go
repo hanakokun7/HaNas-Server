@@ -730,10 +730,6 @@ func GetSharedFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "shared link not found", http.StatusNotFound)
 		return
 	}
-	if share.ExpiresAt != nil && share.ExpiresAt.Before(time.Now()) {
-		http.Error(w, "shared link expired", http.StatusGone)
-		return
-	}
 	var node Node
 	if err := db.First(&node, "id = ?", share.NodeID).Error; err != nil {
 		http.Error(w, "file not found", http.StatusNotFound)
@@ -743,31 +739,15 @@ func GetSharedFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not a file", http.StatusBadRequest)
 		return
 	}
-	p := fmt.Sprintf("%s/%d", acfg.DataDir, *node.Fid)
-	f, err := os.Open(p)
-	if err != nil {
-		http.Error(w, "failed to open file", http.StatusInternalServerError)
-		return
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		http.Error(w, "failed to stat file", http.StatusInternalServerError)
-		return
-	}
+	f := node.return_file()
 	ext := strings.ToLower("." + strings.TrimPrefix(strings.TrimPrefix(filepath.Ext(node.Name), "."), "."))
 	ctype := mime.TypeByExtension(ext)
 	if ctype == "" {
 		ctype = "application/octet-stream"
 	}
-	inline := r.URL.Query().Get("inline")
-	if inline == "1" || inline == "true" {
-		w.Header().Set("Content-Disposition", fmt.Sprintf("inline; filename=\"%s\"", node.Name))
-	} else {
-		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", node.Name))
-	}
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", node.Name))
 	w.Header().Set("Content-Type", ctype)
-	http.ServeContent(w, r, node.Name, fi.ModTime(), f)
+	http.ServeContent(w, r, node.Name, node.UpdatedAt, bytes.NewReader(f))
 }
 
 func DeleteShare(w http.ResponseWriter, r *http.Request) {

@@ -111,10 +111,6 @@ func getnode(id uint, userID uint) Node {
 	} else {
 		node.Size = calculateDirSize(node.ID, userID)
 	}
-	var share Share
-	if err := db.First(&share, "node_id = ? AND user_id = ?", node.ID, userID).Error; err == nil {
-		node.ShareToken = share.Token
-	}
 	if len(node.Ko) > 1 {
 		sort.Slice(node.Ko, func(i, j int) bool {
 			if node.Ko[i].IsDir != node.Ko[j].IsDir {

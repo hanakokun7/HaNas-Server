@@ -71,6 +71,129 @@ func generateToken(userID uint, username string) (string, error) {
 	return token.SignedString([]byte(jwtSecret))
 }
 
+func isAncestor(ancestorID uint, nodeID uint, userID uint) bool {
+	var cur Node
+	if err := db.First(&cur, "id = ? AND user_id = ?", nodeID, userID).Error; err != nil {
+		return false
+	}
+	for cur.OyaID != nil {
+		if *cur.OyaID == ancestorID {
+			return true
+		}
+		if err := db.First(&cur, "id = ? AND user_id = ?", *cur.OyaID, userID).Error; err != nil {
+			break
+		}
+	}
+	return false
+}
+
+func findChildByName(tx *gorm.DB, oyaID uint, name string, userID uint) (Node, bool, error) {
+	var n Node
+	if err := tx.First(&n, "oya_id = ? AND name = ? AND user_id = ?", oyaID, name, userID).Error; err != nil {
+		if err == gorm.ErrRecordNotFound {
+			return Node{}, false, nil
+		}
+		return Node{}, false, err
+	}
+	return n, true, nil
+}
+
+func return_path(n Node, userID uint) string {
+	if n.OyaID == nil {
+		return "/"
+	}
+	parts := []string{n.Name}
+	cur := n
+	for cur.OyaID != nil {
+		var parent Node
+		if err := db.First(&parent, "id = ? AND user_id = ?", *cur.OyaID, userID).Error; err != nil {
+			break
+		}
+		if parent.OyaID == nil {
+			break
+		}
+		parts = append([]string{parent.Name}, parts...)
+		cur = parent
+	}
+	return "/" + strings.Join(parts, "/")
+}
+
+func calculateDirSize(nodeID uint, userID uint) int64 {
+	var totalSize int64
+	var children []Node
+	db.Where("oya_id = ? AND user_id = ?", nodeID, userID).Find(&children)
+	for _, child := range children {
+		if child.IsDir {
+			totalSize += calculateDirSize(child.ID, userID)
+		} else if child.Fid != nil {
+			p := fmt.Sprintf("%s/%d", acfg.DataDir, *child.Fid)
+			if st, err := os.Stat(p); err == nil {
+				totalSize += st.Size()
+			}
+		}
+	}
+	return totalSize
+}
+
+func extractVideoFrame(videoPath string) (image.Image, error) {
+	ffmpegPath, err := exec.LookPath("ffmpeg")
+	if err != nil {
+		return nil, fmt.Errorf("ffmpeg not found: %v", err)
+	}
+	tmpFile := filepath.Join(os.TempDir(), fmt.Sprintf("thumb_%d.jpg", time.Now().UnixNano()))
+	defer os.Remove(tmpFile)
+	cmd := exec.Command(ffmpegPath,
+		"-i", videoPath,
+		"-ss", "00:00:05",
+		"-vframes", "1",
+		"-vf", "scale=200:200:force_original_aspect_ratio=decrease,pad=200:200:-1:-1:color=black",
+		"-q:v", "2",
+		"-f", "image2",
+		"-update", "1",
+		"-y",
+		tmpFile,
+	)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("ffmpeg error: %v - stderr: %s", err, stderr.String())
+	}
+	file, err := os.Open(tmpFile)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open thumbnail: %v", err)
+	}
+	defer file.Close()
+	img, _, err := image.Decode(file)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode thumbnail: %v", err)
+	}
+	return img, nil
+}
+
+func generateShareToken() string {
+	b := make([]byte, 16)
+	for i := range b {
+		b[i] = byte(mrand.Intn(256))
+	}
+	return base64.URLEncoding.EncodeToString(b)
+}
+
+func gomikago_akeru() {
+	for true {
+		time.Sleep(5 * time.Minute)
+		var tmp []Trash
+		db.Find(&tmp)
+		l := len(tmp)
+		ct := time.Now()
+		for i := 0; i < l; i++ {
+			if (ct.Sub(tmp[i].DeletedAt)) > 30*24*time.Hour {
+				DeleteNodeRecursive(db, tmp[i].Nid, tmp[i].UserID)
+			}
+		}
+	}
+}
+
 func return_root(userID uint) Node {
 	var root Node
 	db.Preload("Ko").First(&root, "oya_id IS NULL AND user_id = ?", userID)
@@ -134,6 +257,12 @@ func getnode(id uint, userID uint) Node {
 		}
 	}
 	return node
+}
+
+func search(keyword string, userID uint) []Node {
+	var tmp []Node
+	db.Where("name LIKE ? AND user_id = ? AND del_f = ?", "%"+keyword+"%", userID, false).Find(&tmp)
+	return tmp
 }
 
 func UploadFile(reader io.Reader) (uint, error) {
@@ -314,31 +443,43 @@ func CopyNode(tx *gorm.DB, src Node, newOyaID uint, userID uint) (uint, error) {
 	return newNode.ID, nil
 }
 
-func findChildByName(tx *gorm.DB, oyaID uint, name string, userID uint) (Node, bool, error) {
-	var n Node
-	if err := tx.First(&n, "oya_id = ? AND name = ? AND user_id = ?", oyaID, name, userID).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
-			return Node{}, false, nil
-		}
-		return Node{}, false, err
-	}
-	return n, true, nil
+func MoveNode(tx *gorm.DB, src Node, newOyaID uint) error {
+	src.OyaID = &newOyaID
+	result := tx.Save(&src)
+	return result.Error
 }
 
-func isAncestor(ancestorID uint, nodeID uint, userID uint) bool {
-	var cur Node
-	if err := db.First(&cur, "id = ? AND user_id = ?", nodeID, userID).Error; err != nil {
-		return false
-	}
-	for cur.OyaID != nil {
-		if *cur.OyaID == ancestorID {
-			return true
+func RenameNode(tx *gorm.DB, src Node, newName string) error {
+	src.Name = newName
+	result := tx.Save(&src)
+	return result.Error
+}
+
+func tDelete(id uint, userID uint) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		var n Node
+		if err := tx.Preload("Ko").First(&n, "id = ? AND user_id = ?", id, userID).Error; err != nil {
+			return err
 		}
-		if err := db.First(&cur, "id = ? AND user_id = ?", *cur.OyaID, userID).Error; err != nil {
-			break
+		var s Share
+		if err := tx.First(&s, "node_id = ?", n.ID).Error; err == nil {
+			if err := tx.Where("node_id = ?", n.ID).Delete(&s).Error; err != nil {
+				return err
+			}
+		} else if err != gorm.ErrRecordNotFound {
+			return err
 		}
-	}
-	return false
+		n.Del_f = true
+		if err := tx.Save(&n).Error; err != nil {
+			return err
+		}
+		t := Trash{
+			Nid:       n.ID,
+			UserID:    userID,
+			DeletedAt: time.Now(),
+		}
+		return tx.Save(&t).Error
+	})
 }
 
 func DeleteNodeRecursive(tx *gorm.DB, id uint, userID uint) error {
@@ -372,147 +513,6 @@ func DeleteNodeRecursive(tx *gorm.DB, id uint, userID uint) error {
 		return err
 	}
 	return nil
-}
-
-func MoveNode(tx *gorm.DB, src Node, newOyaID uint) error {
-	src.OyaID = &newOyaID
-	result := tx.Save(&src)
-	return result.Error
-}
-
-func RenameNode(tx *gorm.DB, src Node, newName string) error {
-	src.Name = newName
-	result := tx.Save(&src)
-	return result.Error
-}
-
-func calculateDirSize(nodeID uint, userID uint) int64 {
-	var totalSize int64
-	var children []Node
-	db.Where("oya_id = ? AND user_id = ?", nodeID, userID).Find(&children)
-	for _, child := range children {
-		if child.IsDir {
-			totalSize += calculateDirSize(child.ID, userID)
-		} else if child.Fid != nil {
-			p := fmt.Sprintf("%s/%d", acfg.DataDir, *child.Fid)
-			if st, err := os.Stat(p); err == nil {
-				totalSize += st.Size()
-			}
-		}
-	}
-	return totalSize
-}
-
-func extractVideoFrame(videoPath string) (image.Image, error) {
-	ffmpegPath, err := exec.LookPath("ffmpeg")
-	if err != nil {
-		return nil, fmt.Errorf("ffmpeg not found: %v", err)
-	}
-	tmpFile := filepath.Join(os.TempDir(), fmt.Sprintf("thumb_%d.jpg", time.Now().UnixNano()))
-	defer os.Remove(tmpFile)
-	cmd := exec.Command(ffmpegPath,
-		"-i", videoPath,
-		"-ss", "00:00:05",
-		"-vframes", "1",
-		"-vf", "scale=200:200:force_original_aspect_ratio=decrease,pad=200:200:-1:-1:color=black",
-		"-q:v", "2",
-		"-f", "image2",
-		"-update", "1",
-		"-y",
-		tmpFile,
-	)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("ffmpeg error: %v - stderr: %s", err, stderr.String())
-	}
-	file, err := os.Open(tmpFile)
-	if err != nil {
-		return nil, fmt.Errorf("failed to open thumbnail: %v", err)
-	}
-	defer file.Close()
-	img, _, err := image.Decode(file)
-	if err != nil {
-		return nil, fmt.Errorf("failed to decode thumbnail: %v", err)
-	}
-	return img, nil
-}
-
-func generateShareToken() string {
-	b := make([]byte, 16)
-	for i := range b {
-		b[i] = byte(mrand.Intn(256))
-	}
-	return base64.URLEncoding.EncodeToString(b)
-}
-
-func tDelete(id uint, userID uint) error {
-	return db.Transaction(func(tx *gorm.DB) error {
-		var n Node
-		if err := tx.Preload("Ko").First(&n, "id = ? AND user_id = ?", id, userID).Error; err != nil {
-			return err
-		}
-		var s Share
-		if err := tx.First(&s, "node_id = ?", n.ID).Error; err == nil {
-			if err := tx.Delete(&s).Error; err != nil {
-				return err
-			}
-		} else if err != gorm.ErrRecordNotFound {
-			return err
-		}
-		n.Del_f = true
-		if err := tx.Save(&n).Error; err != nil {
-			return err
-		}
-		t := Trash{
-			Nid:       n.ID,
-			UserID:    userID,
-			DeletedAt: time.Now(),
-		}
-		return tx.Save(&t).Error
-	})
-}
-
-func gomikago_akeru() {
-	for true {
-		time.Sleep(5 * time.Minute)
-		var tmp []Trash
-		db.Find(&tmp)
-		l := len(tmp)
-		ct := time.Now()
-		for i := 0; i < l; i++ {
-			if (ct.Sub(tmp[i].DeletedAt)) > 30*24*time.Hour {
-				DeleteNodeRecursive(db, tmp[i].Nid, tmp[i].UserID)
-			}
-		}
-	}
-}
-
-func return_path(n Node, userID uint) string {
-	if n.OyaID == nil {
-		return "/"
-	}
-	parts := []string{n.Name}
-	cur := n
-	for cur.OyaID != nil {
-		var parent Node
-		if err := db.First(&parent, "id = ? AND user_id = ?", *cur.OyaID, userID).Error; err != nil {
-			break
-		}
-		if parent.OyaID == nil {
-			break
-		}
-		parts = append([]string{parent.Name}, parts...)
-		cur = parent
-	}
-	return "/" + strings.Join(parts, "/")
-}
-
-func search(keyword string, userID uint) []Node {
-	var tmp []Node
-	db.Where("name LIKE ? AND user_id = ? AND del_f = ?", "%"+keyword+"%", userID, false).Find(&tmp)
-	return tmp
 }
 
 func genZip(nodes []Node) []byte {

@@ -58,6 +58,232 @@ func getUserIDFromRequest(r *http.Request) (uint, error) {
 	return uint(userID), nil
 }
 
+func Login(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		_, _ = w.Write([]byte(indexHtmlContent))
+		return
+	}
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	var user User
+	if err := db.First(&user, "username = ?", req.Username).Error; err != nil {
+		http.Error(w, "invalid credentials", http.StatusUnauthorized)
+		return
+	}
+	if !checkPasswordHash(req.Password, user.Password) {
+		http.Error(w, "invalid credentials", http.StatusUnauthorized)
+		return
+	}
+	token, err := generateToken(user.ID, user.Username)
+	if err != nil {
+		http.Error(w, "failed to generate token", http.StatusInternalServerError)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     "token",
+		Value:    token,
+		Path:     "/",
+		MaxAge:   86400,
+		HttpOnly: true,
+		Secure:   acfg.Https_f,
+		SameSite: http.SameSiteStrictMode,
+	})
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"success":  true,
+		"user_id":  user.ID,
+		"username": user.Username,
+	})
+}
+
+func Logout(w http.ResponseWriter, r *http.Request) {
+	http.SetCookie(w, &http.Cookie{
+		Name:     "token",
+		Value:    "",
+		Path:     "/",
+		MaxAge:   -1,
+		HttpOnly: true,
+		Secure:   acfg.Https_f,
+		SameSite: http.SameSiteStrictMode,
+	})
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte(`{"success":true}`))
+}
+
+func Me(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserIDFromRequest(r)
+	if err != nil {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	username := r.Header.Get("X-Username")
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"user_id":  userID,
+		"username": username,
+	})
+}
+
+func Register(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(req.Username) == "" || strings.TrimSpace(req.Password) == "" {
+		http.Error(w, "username and password required", http.StatusBadRequest)
+		return
+	}
+	var existing User
+	err := db.First(&existing, "username = ?", req.Username).Error
+	if err == nil {
+		http.Error(w, "username already exists", http.StatusConflict)
+		return
+	} else if err != gorm.ErrRecordNotFound {
+		http.Error(w, "failed to check username: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	hashedPassword, err := hashPassword(req.Password)
+	if err != nil {
+		http.Error(w, "failed to hash password", http.StatusInternalServerError)
+		return
+	}
+	user := User{
+		Username: req.Username,
+		Password: hashedPassword,
+	}
+	root := Node{
+		Name:  "/",
+		IsDir: true,
+		OyaID: nil,
+	}
+	if err := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&user).Error; err != nil {
+			return err
+		}
+		root.UserID = user.ID
+		return tx.Create(&root).Error
+	}); err != nil {
+		http.Error(w, "failed to create user: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	token, err := generateToken(user.ID, user.Username)
+	if err != nil {
+		http.Error(w, "failed to generate token", http.StatusInternalServerError)
+		return
+	}
+	http.SetCookie(w, &http.Cookie{
+		Name:     "token",
+		Value:    token,
+		Path:     "/",
+		MaxAge:   86400,
+		HttpOnly: true,
+		Secure:   acfg.Https_f,
+		SameSite: http.SameSiteStrictMode,
+	})
+	w.Header().Set("Content-Type", "application/json")
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"success":  true,
+		"user_id":  user.ID,
+		"username": user.Username,
+	})
+}
+
+func change_password(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserIDFromRequest(r)
+	if err != nil {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var req struct {
+		Originpass string `json:"originpass"`
+		Newpass    string `json:"newpass"`
+	}
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(&req); err != nil {
+		http.Error(w, "invalid json: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	var user User
+	if err := db.First(&user, "id = ?", userID).Error; err != nil {
+		http.Error(w, "invalid credentials", http.StatusUnauthorized)
+		return
+	}
+	if !checkPasswordHash(req.Originpass, user.Password) {
+		http.Error(w, "invalid credentials", http.StatusUnauthorized)
+		return
+	}
+	passwordHash, _ := hashPassword(req.Newpass)
+	if err := db.Model(&user).Update("password", passwordHash).Error; err != nil {
+		http.Error(w, "failed to update password", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte(`{"success":true}`))
+}
+
+func DeleteAccount(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserIDFromRequest(r)
+	if err != nil {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var req struct {
+		Password string `json:"password"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Password == "" {
+		http.Error(w, "Password required", http.StatusBadRequest)
+		return
+	}
+	var user User
+	if err := db.First(&user, userID).Error; err != nil {
+		http.Error(w, "User not found", http.StatusNotFound)
+		return
+	}
+	if !checkPasswordHash(req.Password, user.Password) {
+		http.Error(w, "Incorrect password", http.StatusUnauthorized)
+		return
+	}
+	var nodes []Node
+	if err := db.Where("user_id = ?", userID).Find(&nodes).Error; err != nil {
+		http.Error(w, "Failed to load account files", http.StatusInternalServerError)
+		return
+	}
+	for _, n := range nodes {
+		if n.Fid != nil {
+			p := fmt.Sprintf("%s/%d", acfg.DataDir, *n.Fid)
+			_ = os.Remove(p)
+			thumbPath := fmt.Sprintf("%s/%d.jpg", acfg.ThumbDir, *n.Fid)
+			_ = os.Remove(thumbPath)
+		}
+	}
+	err = db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("user_id = ?", userID).Delete(&Node{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ?", userID).Delete(&Share{}).Error; err != nil {
+			return err
+		}
+		return tx.Delete(&User{}, userID).Error
+	})
+	if err != nil {
+		http.Error(w, "Failed to delete account", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte("Account deleted"))
+}
+
 func GetJson(w http.ResponseWriter, r *http.Request) {
 	userID, err := getUserIDFromRequest(r)
 	if err != nil {
@@ -78,6 +304,56 @@ func GetJson(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Write(node.to_json())
+}
+
+func sagasu(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserIDFromRequest(r)
+	if err != nil {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var req struct {
+		Keyword       string `json:"keyword"`
+		CurrentNodeID uint   `json:"current_node_id"`
+	}
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(&req); err != nil {
+		http.Error(w, "invalid json: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	search_root := struct {
+		IsDir bool   `json:"is_dir"`
+		Path  string `json:"path"`
+		OyaID uint   `json:"oya_id"`
+		Ko    []Node `json:"ko"`
+	}{IsDir: true, Path: "Search Results"}
+	search_root.OyaID = req.CurrentNodeID
+	search_root.Ko = search(req.Keyword, userID)
+	if len(search_root.Ko) > 1 {
+		sort.Slice(search_root.Ko, func(i, j int) bool {
+			if search_root.Ko[i].IsDir != search_root.Ko[j].IsDir {
+				return search_root.Ko[i].IsDir
+			}
+			return search_root.Ko[i].Name < search_root.Ko[j].Name
+		})
+	}
+	for i := range search_root.Ko {
+		if search_root.Ko[i].Fid != nil {
+			p := fmt.Sprintf("%s/%d", acfg.DataDir, *search_root.Ko[i].Fid)
+			if st, err := os.Stat(p); err == nil {
+				search_root.Ko[i].Size = st.Size()
+			}
+		} else if search_root.Ko[i].IsDir {
+			search_root.Ko[i].Size = calculateDirSize(search_root.Ko[i].ID, userID)
+		}
+		var childShare Share
+		if err := db.First(&childShare, "node_id = ? AND user_id = ?", search_root.Ko[i].ID, userID).Error; err == nil {
+			search_root.Ko[i].ShareToken = childShare.Token
+		}
+	}
+	data, _ := json.Marshal(search_root)
+	w.Header().Set("Content-Type", "application/json")
+	w.Write(data)
 }
 
 func GetFile(w http.ResponseWriter, r *http.Request) {
@@ -108,6 +384,37 @@ func GetFile(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", ctype)
 	http.ServeContent(w, r, node.Name, node.UpdatedAt, bytes.NewReader(f))
+}
+
+func MultipleDownload(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserIDFromRequest(r)
+	if err != nil {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var req struct {
+		IDs []int `json:"ids"`
+	}
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(&req); err != nil {
+		http.Error(w, "invalid json: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	var nodes []Node
+	result := db.Where("id IN ? AND user_id = ?", req.IDs, userID).Find(&nodes)
+	if result.Error != nil {
+		http.Error(w, "Failed to fetch nodes", http.StatusInternalServerError)
+		return
+	}
+	if len(nodes) == 0 {
+		http.Error(w, "No files found", http.StatusNotFound)
+		return
+	}
+	f := genZip(nodes)
+	w.Header().Set("Content-Disposition", `attachment; filename="Download.zip"`)
+	w.Header().Set("Content-Type", "application/zip")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(f)
 }
 
 func GetThumbnail(w http.ResponseWriter, r *http.Request) {
@@ -477,6 +784,32 @@ func RnFile(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(`{"success":true}`))
 }
 
+func tDlFile(w http.ResponseWriter, r *http.Request) {
+	userID, err := getUserIDFromRequest(r)
+	if err != nil {
+		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+		return
+	}
+	var req struct {
+		SrcID uint `json:"src_id"`
+	}
+	dec := json.NewDecoder(r.Body)
+	if err := dec.Decode(&req); err != nil {
+		http.Error(w, "invalid json: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if req.SrcID == 0 {
+		http.Error(w, "src_id required", http.StatusBadRequest)
+		return
+	}
+	if err := tDelete(req.SrcID, userID); err != nil {
+		http.Error(w, "delete failed: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Write([]byte(`{"success":true}`))
+}
+
 func DlFile(w http.ResponseWriter, r *http.Request) {
 	userID, err := getUserIDFromRequest(r)
 	if err != nil {
@@ -508,171 +841,31 @@ func DlFile(w http.ResponseWriter, r *http.Request) {
 	w.Write([]byte(`{"success":true}`))
 }
 
-func tDlFile(w http.ResponseWriter, r *http.Request) {
-	userID, err := getUserIDFromRequest(r)
-	if err != nil {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
+func GetSharedFile(w http.ResponseWriter, r *http.Request) {
+	token := strings.TrimPrefix(r.URL.Path, "/s/")
+	var share Share
+	if err := db.First(&share, "token = ?", token).Error; err != nil {
+		http.Error(w, "shared link not found", http.StatusNotFound)
 		return
 	}
-	var req struct {
-		SrcID uint `json:"src_id"`
-	}
-	dec := json.NewDecoder(r.Body)
-	if err := dec.Decode(&req); err != nil {
-		http.Error(w, "invalid json: "+err.Error(), http.StatusBadRequest)
+	var node Node
+	if err := db.First(&node, "id = ?", share.NodeID).Error; err != nil {
+		http.Error(w, "file not found", http.StatusNotFound)
 		return
 	}
-	if req.SrcID == 0 {
-		http.Error(w, "src_id required", http.StatusBadRequest)
+	if node.Fid == nil {
+		http.Error(w, "not a file", http.StatusBadRequest)
 		return
 	}
-	if err := tDelete(req.SrcID, userID); err != nil {
-		http.Error(w, "delete failed: "+err.Error(), http.StatusInternalServerError)
-		return
+	f := node.return_file()
+	ext := strings.ToLower("." + strings.TrimPrefix(strings.TrimPrefix(filepath.Ext(node.Name), "."), "."))
+	ctype := mime.TypeByExtension(ext)
+	if ctype == "" {
+		ctype = "application/octet-stream"
 	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Write([]byte(`{"success":true}`))
-}
-
-func Register(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid json", http.StatusBadRequest)
-		return
-	}
-	if strings.TrimSpace(req.Username) == "" || strings.TrimSpace(req.Password) == "" {
-		http.Error(w, "username and password required", http.StatusBadRequest)
-		return
-	}
-	var existing User
-	err := db.First(&existing, "username = ?", req.Username).Error
-	if err == nil {
-		http.Error(w, "username already exists", http.StatusConflict)
-		return
-	} else if err != gorm.ErrRecordNotFound {
-		http.Error(w, "failed to check username: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	hashedPassword, err := hashPassword(req.Password)
-	if err != nil {
-		http.Error(w, "failed to hash password", http.StatusInternalServerError)
-		return
-	}
-	user := User{
-		Username: req.Username,
-		Password: hashedPassword,
-	}
-	root := Node{
-		Name:  "/",
-		IsDir: true,
-		OyaID: nil,
-	}
-	if err := db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&user).Error; err != nil {
-			return err
-		}
-		root.UserID = user.ID
-		return tx.Create(&root).Error
-	}); err != nil {
-		http.Error(w, "failed to create user: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-	token, err := generateToken(user.ID, user.Username)
-	if err != nil {
-		http.Error(w, "failed to generate token", http.StatusInternalServerError)
-		return
-	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     "token",
-		Value:    token,
-		Path:     "/",
-		MaxAge:   86400,
-		HttpOnly: true,
-		Secure:   acfg.Https_f,
-		SameSite: http.SameSiteStrictMode,
-	})
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"success":  true,
-		"user_id":  user.ID,
-		"username": user.Username,
-	})
-}
-
-func Login(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet {
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		_, _ = w.Write([]byte(indexHtmlContent))
-		return
-	}
-	var req struct {
-		Username string `json:"username"`
-		Password string `json:"password"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalid json", http.StatusBadRequest)
-		return
-	}
-	var user User
-	if err := db.First(&user, "username = ?", req.Username).Error; err != nil {
-		http.Error(w, "invalid credentials", http.StatusUnauthorized)
-		return
-	}
-	if !checkPasswordHash(req.Password, user.Password) {
-		http.Error(w, "invalid credentials", http.StatusUnauthorized)
-		return
-	}
-	token, err := generateToken(user.ID, user.Username)
-	if err != nil {
-		http.Error(w, "failed to generate token", http.StatusInternalServerError)
-		return
-	}
-	http.SetCookie(w, &http.Cookie{
-		Name:     "token",
-		Value:    token,
-		Path:     "/",
-		MaxAge:   86400,
-		HttpOnly: true,
-		Secure:   acfg.Https_f,
-		SameSite: http.SameSiteStrictMode,
-	})
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"success":  true,
-		"user_id":  user.ID,
-		"username": user.Username,
-	})
-}
-
-func Logout(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{
-		Name:     "token",
-		Value:    "",
-		Path:     "/",
-		MaxAge:   -1,
-		HttpOnly: true,
-		Secure:   acfg.Https_f,
-		SameSite: http.SameSiteStrictMode,
-	})
-	w.Header().Set("Content-Type", "application/json")
-	w.Write([]byte(`{"success":true}`))
-}
-
-func Me(w http.ResponseWriter, r *http.Request) {
-	userID, err := getUserIDFromRequest(r)
-	if err != nil {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return
-	}
-	username := r.Header.Get("X-Username")
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]interface{}{
-		"user_id":  userID,
-		"username": username,
-	})
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", node.Name))
+	w.Header().Set("Content-Type", ctype)
+	http.ServeContent(w, r, node.Name, node.UpdatedAt, bytes.NewReader(f))
 }
 
 func CreateShare(w http.ResponseWriter, r *http.Request) {
@@ -723,33 +916,6 @@ func CreateShare(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func GetSharedFile(w http.ResponseWriter, r *http.Request) {
-	token := strings.TrimPrefix(r.URL.Path, "/s/")
-	var share Share
-	if err := db.First(&share, "token = ?", token).Error; err != nil {
-		http.Error(w, "shared link not found", http.StatusNotFound)
-		return
-	}
-	var node Node
-	if err := db.First(&node, "id = ?", share.NodeID).Error; err != nil {
-		http.Error(w, "file not found", http.StatusNotFound)
-		return
-	}
-	if node.Fid == nil {
-		http.Error(w, "not a file", http.StatusBadRequest)
-		return
-	}
-	f := node.return_file()
-	ext := strings.ToLower("." + strings.TrimPrefix(strings.TrimPrefix(filepath.Ext(node.Name), "."), "."))
-	ctype := mime.TypeByExtension(ext)
-	if ctype == "" {
-		ctype = "application/octet-stream"
-	}
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", node.Name))
-	w.Header().Set("Content-Type", ctype)
-	http.ServeContent(w, r, node.Name, node.UpdatedAt, bytes.NewReader(f))
-}
-
 func DeleteShare(w http.ResponseWriter, r *http.Request) {
 	userID, err := getUserIDFromRequest(r)
 	if err != nil {
@@ -774,58 +940,6 @@ func DeleteShare(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Write([]byte(`{"success":true}`))
-}
-
-func DeleteAccount(w http.ResponseWriter, r *http.Request) {
-	userID, err := getUserIDFromRequest(r)
-	if err != nil {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return
-	}
-	var req struct {
-		Password string `json:"password"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Password == "" {
-		http.Error(w, "Password required", http.StatusBadRequest)
-		return
-	}
-	var user User
-	if err := db.First(&user, userID).Error; err != nil {
-		http.Error(w, "User not found", http.StatusNotFound)
-		return
-	}
-	if !checkPasswordHash(req.Password, user.Password) {
-		http.Error(w, "Incorrect password", http.StatusUnauthorized)
-		return
-	}
-	var nodes []Node
-	if err := db.Where("user_id = ?", userID).Find(&nodes).Error; err != nil {
-		http.Error(w, "Failed to load account files", http.StatusInternalServerError)
-		return
-	}
-	for _, n := range nodes {
-		if n.Fid != nil {
-			p := fmt.Sprintf("%s/%d", acfg.DataDir, *n.Fid)
-			_ = os.Remove(p)
-			thumbPath := fmt.Sprintf("%s/%d.jpg", acfg.ThumbDir, *n.Fid)
-			_ = os.Remove(thumbPath)
-		}
-	}
-	err = db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("user_id = ?", userID).Delete(&Node{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("user_id = ?", userID).Delete(&Share{}).Error; err != nil {
-			return err
-		}
-		return tx.Delete(&User{}, userID).Error
-	})
-	if err != nil {
-		http.Error(w, "Failed to delete account", http.StatusInternalServerError)
-		return
-	}
-	w.WriteHeader(http.StatusOK)
-	w.Write([]byte("Account deleted"))
 }
 
 func get_trash_list(w http.ResponseWriter, r *http.Request) {
@@ -920,118 +1034,4 @@ func restore_trash(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Write([]byte(`{"success":true}`))
-}
-
-func sagasu(w http.ResponseWriter, r *http.Request) {
-	userID, err := getUserIDFromRequest(r)
-	if err != nil {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return
-	}
-	var req struct {
-		Keyword       string `json:"keyword"`
-		CurrentNodeID uint   `json:"current_node_id"`
-	}
-	dec := json.NewDecoder(r.Body)
-	if err := dec.Decode(&req); err != nil {
-		http.Error(w, "invalid json: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	search_root := struct {
-		IsDir bool   `json:"is_dir"`
-		Path  string `json:"path"`
-		OyaID uint   `json:"oya_id"`
-		Ko    []Node `json:"ko"`
-	}{IsDir: true, Path: "Search Results"}
-	search_root.OyaID = req.CurrentNodeID
-	search_root.Ko = search(req.Keyword, userID)
-	if len(search_root.Ko) > 1 {
-		sort.Slice(search_root.Ko, func(i, j int) bool {
-			if search_root.Ko[i].IsDir != search_root.Ko[j].IsDir {
-				return search_root.Ko[i].IsDir
-			}
-			return search_root.Ko[i].Name < search_root.Ko[j].Name
-		})
-	}
-	for i := range search_root.Ko {
-		if search_root.Ko[i].Fid != nil {
-			p := fmt.Sprintf("%s/%d", acfg.DataDir, *search_root.Ko[i].Fid)
-			if st, err := os.Stat(p); err == nil {
-				search_root.Ko[i].Size = st.Size()
-			}
-		} else if search_root.Ko[i].IsDir {
-			search_root.Ko[i].Size = calculateDirSize(search_root.Ko[i].ID, userID)
-		}
-		var childShare Share
-		if err := db.First(&childShare, "node_id = ? AND user_id = ?", search_root.Ko[i].ID, userID).Error; err == nil {
-			search_root.Ko[i].ShareToken = childShare.Token
-		}
-	}
-	data, _ := json.Marshal(search_root)
-	w.Header().Set("Content-Type", "application/json")
-	w.Write(data)
-}
-
-func change_password(w http.ResponseWriter, r *http.Request) {
-	userID, err := getUserIDFromRequest(r)
-	if err != nil {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return
-	}
-	var req struct {
-		Originpass string `json:"originpass"`
-		Newpass    string `json:"newpass"`
-	}
-	dec := json.NewDecoder(r.Body)
-	if err := dec.Decode(&req); err != nil {
-		http.Error(w, "invalid json: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	var user User
-	if err := db.First(&user, "id = ?", userID).Error; err != nil {
-		http.Error(w, "invalid credentials", http.StatusUnauthorized)
-		return
-	}
-	if !checkPasswordHash(req.Originpass, user.Password) {
-		http.Error(w, "invalid credentials", http.StatusUnauthorized)
-		return
-	}
-	passwordHash, _ := hashPassword(req.Newpass)
-	if err := db.Model(&user).Update("password", passwordHash).Error; err != nil {
-		http.Error(w, "failed to update password", http.StatusInternalServerError)
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
-	w.Write([]byte(`{"success":true}`))
-}
-
-func MultipleDownload(w http.ResponseWriter, r *http.Request) {
-	userID, err := getUserIDFromRequest(r)
-	if err != nil {
-		http.Error(w, "Unauthorized", http.StatusUnauthorized)
-		return
-	}
-	var req struct {
-		IDs []int `json:"ids"`
-	}
-	dec := json.NewDecoder(r.Body)
-	if err := dec.Decode(&req); err != nil {
-		http.Error(w, "invalid json: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	var nodes []Node
-	result := db.Where("id IN ? AND user_id = ?", req.IDs, userID).Find(&nodes)
-	if result.Error != nil {
-		http.Error(w, "Failed to fetch nodes", http.StatusInternalServerError)
-		return
-	}
-	if len(nodes) == 0 {
-		http.Error(w, "No files found", http.StatusNotFound)
-		return
-	}
-	f := genZip(nodes)
-	w.Header().Set("Content-Disposition", `attachment; filename="Download.zip"`)
-	w.Header().Set("Content-Type", "application/zip")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(f)
 }
